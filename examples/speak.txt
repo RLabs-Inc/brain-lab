@@ -1,0 +1,16 @@
+mira calls sol ? red meets blue
+sol calls juno ? blue meets gold
+juno calls pax ? gold meets lilac
+pax calls mira ? lilac meets red
+sol calls mira ? blue meets red
+juno calls sol ? gold meets blue
+pax calls juno ? lilac meets gold
+mira calls pax ? red meets lilac
+> mira calls juno ?
+> juno calls mira ?
+> nova calls juno ?
+nova calls sol ? green meets blue
+> nova calls juno ?
+> nova calls mira ?
+> juno calls nova ?
+> mira calls juno ?
