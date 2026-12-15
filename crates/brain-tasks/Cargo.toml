@@ -1,0 +1,13 @@
+[package]
+name = "brain-tasks"
+description = "Learning tasks library for Brain Lab"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[dependencies]
+brain-core.workspace = true
+spark-signals.workspace = true
+rand.workspace = true
+serde.workspace = true

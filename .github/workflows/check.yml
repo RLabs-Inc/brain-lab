@@ -1,0 +1,45 @@
+name: Brain Lab
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  dialogue:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Test the CPU dialogue and checkpoints
+        run: cargo test --locked -p brain-lab
+      - name: Check a growing memory after corrections and a restart
+        run: |
+          cargo run --quiet --locked -p brain-lab -- chat-eval --facts 1000 --json > report.json
+          python3 - <<'PY'
+          import json
+          with open('report.json') as f:
+              run = json.load(f)
+          assert run['focus_cleared']
+          assert run['reload_parity']['hits'] == run['reload_parity']['total']
+          for phase in ['before', 'after', 'reloaded']:
+              for name, row in run[phase].items():
+                  assert row['total'] > 0 and row['hits'] / row['total'] >= .95, (phase, name, row)
+          PY
+
+  metal-build:
+    runs-on: macos-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Compile the simulator and GPU tests
+        run: cargo test --locked --workspace --no-run
+      - name: Exercise the CPU path on macOS
+        run: cargo test --locked -p brain-lab --no-default-features

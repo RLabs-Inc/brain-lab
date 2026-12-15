@@ -1,0 +1,17 @@
+[package]
+name = "brain-gpu"
+description = "Metal GPU acceleration for Brain Lab"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[dependencies]
+brain-core = { workspace = true, features = ["signals"] }
+metal.workspace = true
+objc.workspace = true
+block.workspace = true
+bytemuck.workspace = true
+thiserror.workspace = true
+spark-signals.workspace = true
+rand.workspace = true

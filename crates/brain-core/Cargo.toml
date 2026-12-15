@@ -1,0 +1,16 @@
+[package]
+name = "brain-core"
+description = "Core abstractions for the Brain Lab neural emergence laboratory"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[features]
+signals = ["dep:spark-signals"]
+
+[dependencies]
+spark-signals = { workspace = true, optional = true }
+thiserror.workspace = true
+serde.workspace = true
+toml.workspace = true

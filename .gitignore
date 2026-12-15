@@ -1,0 +1,11 @@
+/target/
+/docs/references/
+/logs/
+
+# Memory files contain learned information. Keep them outside version control.
+*.brain
+*.brain.lock
+*.brain-*
+.env
+.env.*
+.DS_Store

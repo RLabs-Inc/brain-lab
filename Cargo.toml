@@ -1,0 +1,53 @@
+[workspace]
+members = [
+    "crates/brain-core",
+    "crates/brain-gpu",
+    "crates/brain-tasks",
+    "crates/brain-viz",
+    "crates/brain-lab",
+]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+authors = ["Rodrigo (Sherlock) & Claude (Watson)"]
+license = "MIT"
+repository = "https://github.com/RLabs-Inc/brain-lab"
+
+[workspace.dependencies]
+# Internal crates
+brain-core = { path = "crates/brain-core" }
+brain-gpu = { path = "crates/brain-gpu" }
+brain-tasks = { path = "crates/brain-tasks" }
+brain-viz = { path = "crates/brain-viz" }
+
+# Reactive foundation
+spark-signals = "0.3"
+
+# GPU
+metal = "0.31"
+objc = "0.2"
+block = "0.1"
+bytemuck = { version = "1.14", features = ["derive"] }
+
+# CLI
+clap = { version = "4.5", features = ["derive", "wrap_help", "unicode"] }
+
+# Utilities
+rand = "0.8"
+thiserror = "2"
+toml = "0.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1.0"
+
+# Terminal UI (for visualization)
+terminal_size = "0.4"
+unicode-width = "0.2"
+
+[profile.release]
+opt-level = 3
+lto = true
+
+[profile.dev]
+opt-level = 2  # Faster dev builds for GPU work

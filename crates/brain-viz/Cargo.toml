@@ -1,0 +1,11 @@
+[package]
+name = "brain-viz"
+description = "Terminal visualization for Brain Lab"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[dependencies]
+terminal_size.workspace = true
+unicode-width.workspace = true

@@ -1,0 +1,12 @@
+Dante is Ada's son.
+Sol is Dante's friend.
+Sol likes jazz.
+Mira likes samba.
+What does Ada's son's friend like?
+Why?
+Mira is Dante's friend.
+What does Ada's son's friend like?
+Why?
+What does Sol like?
+What about Mira?
+What about Nova?

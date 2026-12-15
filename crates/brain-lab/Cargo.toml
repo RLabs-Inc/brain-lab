@@ -1,0 +1,35 @@
+[package]
+name = "brain-lab"
+description = "Neural Emergence Laboratory - Main Application"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "brain-lab"
+path = "src/main.rs"
+
+[features]
+default = ["metal"]
+metal = ["dep:brain-gpu", "dep:brain-tasks", "dep:brain-viz", "dep:objc", "dep:spark-signals", "dep:toml"]
+
+[dependencies]
+brain-core.workspace = true
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+rand.workspace = true
+tempfile = "3"
+sha2 = "0.10"
+libc = "0.2"
+ciborium = "0.2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+brain-gpu = { workspace = true, optional = true }
+brain-tasks = { workspace = true, optional = true }
+brain-viz = { workspace = true, optional = true }
+objc = { workspace = true, optional = true }
+spark-signals = { workspace = true, optional = true }
+toml = { workspace = true, optional = true }
