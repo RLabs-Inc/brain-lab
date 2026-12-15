@@ -85,16 +85,9 @@ fn trial(f: &Forms, cue: usize, method: Kind) -> Run {
     let base: [_; 2] = std::array::from_fn(|i| train(w, method, i, &mut stats, |l| f.prompt(l)));
     let initial = std::array::from_fn(|i| {
         let mut n = base[i / 2].clone();
-        let line = exchange(s.template(cue), s.new[i % 2], s.new[1 - i % 2]);
-        // Exchange the two labels only. Both copies see the same prompt.
-        let prompt = exchange(s.template(cue), s.new[0], s.new[1]);
-        lesson(
-            &mut n,
-            &f.prompt(&prompt),
-            &line.replies[i / 2],
-            w.stop,
-            None,
-        );
+        let names = [0, 1].map(|id| (s.new[id].0, s.new[id ^ (i % 2)].1));
+        let line = exchange(s.template(cue), names[0], names[1]);
+        lesson(&mut n, &f.prompt(&line), &line.replies[i / 2], w.stop, None);
         n
     });
     let before = test(f, cue, &initial);

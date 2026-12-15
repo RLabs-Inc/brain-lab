@@ -16,7 +16,7 @@ use std::{
 #[derive(Parser)]
 #[command(
     about = "Teach an arbitrary sequence one observed word at a time",
-    after_help = "Enter a phrase alone to predict. Add => followed by one word to teach after guessing. You may give the outcome on its own next line. Case and punctuation matter. No chat grammar or saved state."
+    after_help = "Default and grow modes use => word for feedback. In speak and relay modes a whole line teaches, and > starts a read-only query. Case and punctuation matter. No chat grammar or saved state."
 )]
 struct Args {
     /// Seed for the word encoder or first evaluation world
@@ -24,6 +24,16 @@ struct Args {
     seed: u64,
     #[command(subcommand)]
     command: Option<Command>,
+}
+
+#[derive(clap::Args)]
+struct Trials {
+    /// Number of consecutive independent worlds
+    #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..))]
+    seeds: u32,
+    /// Print one machine-readable line per seed
+    #[arg(long)]
+    json: bool,
 }
 
 #[derive(Subcommand)]
@@ -44,54 +54,19 @@ enum Command {
         pairs: bool,
     },
     /// Practice a shifted sentence form on old names and test new ones
-    Practice {
-        #[arg(long,default_value_t=1,value_parser=clap::value_parser!(u32).range(1..))]
-        seeds: u32,
-        #[arg(long)]
-        json: bool,
-    },
+    Practice(Trials),
     /// Change sentence length and measure transfer between learned forms
-    Forms {
-        #[arg(long,default_value_t=1,value_parser=clap::value_parser!(u32).range(1..))]
-        seeds: u32,
-        #[arg(long)]
-        json: bool,
-    },
+    Forms(Trials),
     /// Test learning two unfamiliar names in the same utterance
-    Credit {
-        #[arg(long,default_value_t=1,value_parser=clap::value_parser!(u32).range(1..))]
-        seeds: u32,
-        #[arg(long)]
-        json: bool,
-    },
+    Credit(Trials),
     /// Measure cross-position generation under four counterfactual conditions
-    RelayEval {
-        #[arg(long,default_value_t=1,value_parser=clap::value_parser!(u32).range(1..))]
-        seeds: u32,
-        #[arg(long)]
-        json: bool,
-    },
+    RelayEval(Trials),
     /// Vary the background experience before teaching one new word
-    Exposure {
-        #[arg(long,default_value_t=1,value_parser=clap::value_parser!(u32).range(1..))]
-        seeds: u32,
-        #[arg(long)]
-        json: bool,
-    },
+    Exposure(Trials),
     /// Test inhibition and one-example learning on unseen words
-    Support {
-        #[arg(long,default_value_t=1,value_parser=clap::value_parser!(u32).range(1..))]
-        seeds: u32,
-        #[arg(long)]
-        json: bool,
-    },
+    Support(Trials),
     /// Generate unseen full replies under two different teaching conventions
-    ContinueEval {
-        #[arg(long,default_value_t=1,value_parser=clap::value_parser!(u32).range(1..))]
-        seeds: u32,
-        #[arg(long)]
-        json: bool,
-    },
+    ContinueEval(Trials),
     /// Learn one word at a time from plain lines and show prior forecasts
     Listen,
     /// Teach explicit outcomes with a shared pool of context cells
@@ -104,33 +79,13 @@ enum Command {
         prune: bool,
     },
     /// Compare fixed allocation, local growth and recycling
-    Structure {
-        #[arg(long,default_value_t=1,value_parser=clap::value_parser!(u32).range(1..))]
-        seeds: u32,
-        #[arg(long)]
-        json: bool,
-    },
+    Structure(Trials),
     /// Test a shared end pulse against wider inputs at equal cell budgets
-    Boundary {
-        #[arg(long,default_value_t=1,value_parser=clap::value_parser!(u32).range(1..))]
-        seeds: u32,
-        #[arg(long)]
-        json: bool,
-    },
+    Boundary(Trials),
     /// Compare sensory and motor channel counts at a fixed middle budget
-    Layout {
-        #[arg(long,default_value_t=1,value_parser=clap::value_parser!(u32).range(1..))]
-        seeds: u32,
-        #[arg(long)]
-        json: bool,
-    },
+    Layout(Trials),
     /// Vary context cells per channel while holding all lessons fixed
-    Scale {
-        #[arg(long,default_value_t=1,value_parser=clap::value_parser!(u32).range(1..))]
-        seeds: u32,
-        #[arg(long)]
-        json: bool,
-    },
+    Scale(Trials),
     /// Compare trained, disabled and explicit storage on identical examples
     Eval {
         #[arg(long,default_value_t=3,value_parser=clap::value_parser!(u32).range(1..))]
@@ -317,36 +272,40 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 speak::Predictor::Relay(if pairs { model.with_pairs() } else { model }),
             );
         }
-        Some(Command::Practice { seeds, json }) => {
+        Some(Command::Practice(Trials { seeds, json })) => {
             return eval::continuation::relay::forms::practice::run(args.seed, seeds, json)
         }
-        Some(Command::Forms { seeds, json }) => {
+        Some(Command::Forms(Trials { seeds, json })) => {
             return eval::continuation::relay::forms::run(args.seed, seeds, json)
         }
-        Some(Command::Credit { seeds, json }) => {
+        Some(Command::Credit(Trials { seeds, json })) => {
             return eval::continuation::relay::run(args.seed, seeds, json, true)
         }
-        Some(Command::RelayEval { seeds, json }) => {
+        Some(Command::RelayEval(Trials { seeds, json })) => {
             return eval::continuation::relay::run(args.seed, seeds, json, false)
         }
-        Some(Command::Exposure { seeds, json }) => {
+        Some(Command::Exposure(Trials { seeds, json })) => {
             return eval::continuation::exposure::run(args.seed, seeds, json)
         }
-        Some(Command::Support { seeds, json }) => {
+        Some(Command::Support(Trials { seeds, json })) => {
             return eval::continuation::support::run(args.seed, seeds, json)
         }
-        Some(Command::ContinueEval { seeds, json }) => {
+        Some(Command::ContinueEval(Trials { seeds, json })) => {
             return eval::continuation::run(args.seed, seeds, json)
         }
         Some(Command::Eval { seeds, json }) => return eval::run(args.seed, seeds, json),
-        Some(Command::Structure { seeds, json }) => {
+        Some(Command::Structure(Trials { seeds, json })) => {
             return eval::structure::run(args.seed, seeds, json)
         }
-        Some(Command::Boundary { seeds, json }) => {
+        Some(Command::Boundary(Trials { seeds, json })) => {
             return eval::boundary::run(args.seed, seeds, json)
         }
-        Some(Command::Layout { seeds, json }) => return eval::layout::run(args.seed, seeds, json),
-        Some(Command::Scale { seeds, json }) => return eval::scale::run(args.seed, seeds, json),
+        Some(Command::Layout(Trials { seeds, json })) => {
+            return eval::layout::run(args.seed, seeds, json)
+        }
+        Some(Command::Scale(Trials { seeds, json })) => {
+            return eval::scale::run(args.seed, seeds, json)
+        }
         Some(Command::Grow { limit, prune }) => {
             let policy = if prune {
                 Recycling::OldestLeaf

@@ -224,6 +224,39 @@ mod tests {
     }
 
     #[test]
+    fn swapped_teaching_changes_the_joint_answer_without_a_second_lesson() {
+        use brain_core::sequence::delay::relay::Credit;
+        for (a, b) in [("v1", "v2"), ("v2", "v1")] {
+            let mut speaker = Speaker {
+                network: Predictor::Relay(Relay::with_credit(Credit::Selected)),
+                ..Speaker::default()
+            };
+            let mut before = Vec::new();
+            let mut after = Vec::new();
+            for line in include_str!("../../../../examples/relay.txt")
+                .lines()
+                .take(16)
+            {
+                speaker.line(42, line, &mut io::sink()).unwrap();
+            }
+            speaker.line(42, "> zia calls nova ?", &mut before).unwrap();
+            speaker
+                .line(
+                    42,
+                    &format!("nova calls zia ? {a} meets {b}"),
+                    &mut io::sink(),
+                )
+                .unwrap();
+            speaker.line(42, "> zia calls nova ?", &mut after).unwrap();
+            assert_eq!(String::from_utf8(before).unwrap(), "[silent]\n");
+            assert_eq!(
+                String::from_utf8(after).unwrap(),
+                format!("{b:?} \"meets\" {a:?} [end]\n")
+            );
+        }
+    }
+
+    #[test]
     fn the_next_step_sees_the_previous_guess_and_stops_at_the_limit() {
         let [a, b, c] = ["a", "b", "c"].map(|w| encode(42, w));
         let r = generate(&[a], c, |history| {
