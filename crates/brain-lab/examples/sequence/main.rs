@@ -39,6 +39,16 @@ enum Command {
         /// Give one extra association vote to the source selected before feedback
         #[arg(long)]
         timing_credit: bool,
+        /// Let pairs of earlier events control the timing
+        #[arg(long)]
+        pairs: bool,
+    },
+    /// Practice a shifted sentence form on old names and test new ones
+    Practice {
+        #[arg(long,default_value_t=1,value_parser=clap::value_parser!(u32).range(1..))]
+        seeds: u32,
+        #[arg(long)]
+        json: bool,
     },
     /// Change sentence length and measure transfer between learned forms
     Forms {
@@ -291,14 +301,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 speak::Predictor::Delay(Default::default(), support.into()),
             )
         }
-        Some(Command::Relay { timing_credit }) => {
+        Some(Command::Relay {
+            timing_credit,
+            pairs,
+        }) => {
             use brain_core::sequence::delay::relay::{Credit, Relay};
             let rule = if timing_credit {
                 Credit::Selected
             } else {
                 Credit::Uniform
             };
-            return speak::run(args.seed, speak::Predictor::Relay(Relay::with_credit(rule)));
+            let model = Relay::with_credit(rule);
+            return speak::run(
+                args.seed,
+                speak::Predictor::Relay(if pairs { model.with_pairs() } else { model }),
+            );
+        }
+        Some(Command::Practice { seeds, json }) => {
+            return eval::continuation::relay::forms::practice::run(args.seed, seeds, json)
         }
         Some(Command::Forms { seeds, json }) => {
             return eval::continuation::relay::forms::run(args.seed, seeds, json)

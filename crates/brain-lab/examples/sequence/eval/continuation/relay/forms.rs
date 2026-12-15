@@ -1,5 +1,6 @@
 //! The same learners, cues and outputs, with different input geometries.
 //! Only the evaluator knows which event moved or which prompts mean the same.
+pub(crate) mod practice;
 use super::{
     arrange, exchange, lesson, random_frame, train, Exchange, Frame, Kind, Model, Probes, Replies,
     Score, Scores, Study, CREDIT_ARMS,
@@ -181,7 +182,7 @@ mod tests {
     use std::collections::BTreeSet;
     #[test]
     fn layout_changes_are_independent_of_the_new_labels() {
-        for seed in (42..=44).chain(103001..=103016) {
+        for seed in (42..=44).chain(103001..=103016).chain(104001..=104016) {
             let f = Forms::new(seed);
             let s = &f.study;
             assert_eq!(f.layout.into_iter().collect::<BTreeSet<_>>().len(), 4);

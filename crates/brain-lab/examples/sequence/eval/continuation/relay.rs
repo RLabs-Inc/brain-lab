@@ -24,6 +24,8 @@ enum Kind {
     Shifted,
     ScrambledCredit,
     CountCredit,
+    Paired,
+    PairedShifted,
 }
 const ARMS: [Kind; 8] = [
     Kind::Relay,

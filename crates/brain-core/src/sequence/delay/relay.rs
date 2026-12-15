@@ -1,7 +1,7 @@
-//! Share event associations across time. Single-delay detectors learn which
+//! Share event associations across time. Delayed detectors learn which
 //! earlier population to project, alongside ordinary direct motor contacts.
 //! A population is an exact sparse code. All targets come from observation.
-use super::{Axons, Frame, Tap, CHANNELS, WINDOW};
+use super::{active, Axons, Contacts, Frame, Tap, CHANNELS, WINDOW};
 use std::{cmp::Ordering, collections::BTreeMap};
 
 /// Causal interventions at prediction time only.
@@ -70,7 +70,8 @@ struct Control {
 pub struct Relay {
     credit: Credit,
     populations: BTreeMap<Frame, Population>,
-    controls: BTreeMap<Tap, Control>,
+    pairs: bool,
+    controls: BTreeMap<Contacts, Control>,
 }
 
 fn taps(prior: &[Frame]) -> impl Iterator<Item = Tap> + '_ {
@@ -93,11 +94,17 @@ impl Relay {
         }
     }
 
+    /// Also recruit control cells excited by two delays jointly.
+    pub fn with_pairs(mut self) -> Self {
+        self.pairs = true;
+        self
+    }
+
     fn drives(&self, prior: &[Frame]) -> Drives {
         let mut d = Drives::default();
-        for tap in taps(prior) {
-            let Some(control) = self.controls.get(&tap) else {
-                continue;
+        active(prior, self.pairs, |input| {
+            let Some(control) = self.controls.get(&input) else {
+                return;
             };
             if let Some((strength, pattern)) = control.literal.response() {
                 if strength > d.direct {
@@ -110,7 +117,7 @@ impl Relay {
             for (drive, &gate) in d.gates.iter_mut().zip(&control.gates) {
                 *drive = (*drive).max(gate);
             }
-        }
+        });
         d
     }
 
@@ -183,8 +190,8 @@ impl Relay {
         for (slot, tap) in credit.iter_mut().zip(taps(prior)) {
             *slot = self.project(tap.pattern) == Some(next);
         }
-        for tap in taps(prior) {
-            let control = self.controls.entry(tap).or_insert_with(|| Control {
+        active(prior, self.pairs, |input| {
+            let control = self.controls.entry(input).or_insert_with(|| Control {
                 literal: Axons([0; CHANNELS]),
                 gates: [0; WINDOW],
             });
@@ -192,7 +199,7 @@ impl Relay {
             for (weight, hit) in control.gates.iter_mut().zip(credit) {
                 *weight = weight.saturating_add(if hit { 1 } else { -1 });
             }
-        }
+        });
 
         let post = self.populations.entry(next).or_default();
         post.observed = post.observed.saturating_add(1);
@@ -224,10 +231,10 @@ mod tests {
             delay: 1,
             pattern: x,
         };
-        assert_eq!(n.controls[&tap].gates[0], -1);
+        assert_eq!(n.controls[&Contacts(tap, None)].gates[0], -1);
         assert_eq!(n.project(x), Some(y));
         n.observe(&[x], y);
-        assert_eq!(n.controls[&tap].gates[0], 0);
+        assert_eq!(n.controls[&Contacts(tap, None)].gates[0], 0);
     }
 
     #[test]
@@ -270,10 +277,13 @@ mod tests {
             let mut gates = [0; WINDOW];
             gates[1] = 1;
             n.controls.insert(
-                Tap {
-                    delay: 1,
-                    pattern: y,
-                },
+                Contacts(
+                    Tap {
+                        delay: 1,
+                        pattern: y,
+                    },
+                    None,
+                ),
                 Control {
                     literal: Axons([0; CHANNELS]),
                     gates,
@@ -283,6 +293,20 @@ mod tests {
             assert_eq!([x, y].map(|e| n.populations[&e].links[&z]), weights);
             assert_eq!(n.populations[&z].observed, 1);
         }
+    }
+
+    #[test]
+    fn paired_controllers_share_the_same_associations() {
+        let [x, y, z] = [0, 20, 40].map(frame);
+        let mut a = Relay::default();
+        let mut b = Relay::default().with_pairs();
+        for n in [&mut a, &mut b] {
+            n.observe(&[x, y], z);
+        }
+        assert_eq!(a.controls.len(), 2);
+        assert_eq!(b.controls.len(), 3);
+        assert_eq!(a.project(x), b.project(x));
+        assert_eq!(b.populations[&x].links[&z], 1);
     }
 
     #[test]

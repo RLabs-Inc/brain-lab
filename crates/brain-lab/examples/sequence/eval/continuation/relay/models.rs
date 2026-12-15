@@ -24,6 +24,14 @@ impl Model {
                 extra: kind == Kind::CountCredit,
                 ..Symbolic::default()
             }),
+            Kind::Paired | Kind::PairedShifted => {
+                let rule = if kind == Kind::Paired {
+                    Credit::Selected
+                } else {
+                    Credit::Shifted
+                };
+                Self::Circuit(Relay::with_credit(rule).with_pairs(), Cut::None)
+            }
             Kind::Previous | Kind::Table => {
                 let m = if kind == Kind::Previous {
                     Method::Delay
