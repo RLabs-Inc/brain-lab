@@ -11,3 +11,19 @@ Compare a fixed network with eight context slots per channel, a growing pool of 
 **Paired workload.** Use seeds 94001–94016. Teach 64 associations with distinct starts and one shared ending. Check recall. Teach the first 16 associations once more, then add 64 new associations with a second shared ending. Test the 16 reinforced, 48 unrepeated and 64 new associations separately. Probe 128 unsupported swaps of endings with familiar starts. Record all accepted writes, wrong replies, abstentions, growth and reuse. Count failures on rejected lessons. Include an exact table for comparison.
 
 A useful allocation improvement needs better recall at the same cell budget without an increase in unsupported answers. Pruning may shift capacity to recent encounters. Count that as a retention tradeoff unless it also improves total recall. At an ample budget, the model should have no reason to evict anything. Do not change defaults or the existing chat checkpoints in this experiment.
+
+## First observation
+
+On development hardware, 16 fresh seeds produced these aggregate counts. The same two groups of 64 lessons were used for each method within a seed. Each prompt or mistaken response stayed in the denominator.
+
+| Method | Before switch /1,024 | Retaught /256 | Other old /768 | Recent /1,024 | All final /2,048 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Fixed | 128 | 128 | 0 | 128 | 256 |
+| Grow until full | 1,024 | 256 | 768 | 128 | 1,152 |
+| Recycle oldest leaves | 1,024 | 128 | 0 | 1,024 | 1,152 |
+| Double pool | 1,024 | 256 | 768 | 1,024 | 2,048 |
+| Exact storage | 1,024 | 256 | 768 | 1,024 | 2,048 |
+
+The fixed allocator could use only eight cells per ending channel even when other columns were empty. Growth increased utilization. Every pooled circuit with pruning recycled 1,120 cells. It gained 896 recent answers at the cost of exactly 896 earlier answers across the 16 runs. Repeating an early lesson refreshed its age but did not protect it permanently. All arms declined every swapped ending.
+
+**Pruning traded old memories for new ones.** This is a reason to keep recycling optional. It is unsafe to assume that age alone tells us what can be forgotten. A larger pool and an explicit table both retained everything on this small workload. A pooled model also has indexing, age and dependency metadata. The implementation stages a copy during teaching for rollback, so peak memory can exceed the persistent storage reported in the data.

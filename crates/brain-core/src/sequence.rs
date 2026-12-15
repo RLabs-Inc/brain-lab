@@ -3,7 +3,9 @@
 //! The model stores connectivity. Only the caller sees word boundaries,
 //! the symbol codebook, the start of a turn or the teaching observation.
 
+mod plastic;
 use crate::{BrainError, Result};
+pub use plastic::{GrowingMemory, Recycling};
 
 pub const CHANNELS: usize = 180;
 pub const ACTIVE: usize = 20;
@@ -97,6 +99,22 @@ struct Cell {
     outgoing: Axon,
 }
 
+fn decode(axons: impl Iterator<Item = Axon>) -> Option<Frame> {
+    let mut current = [0u8; CHANNELS];
+    for axon in axons {
+        axon.excite(&mut current);
+    }
+    let mut spikes = [0; ACTIVE];
+    let mut count = 0;
+    for (i, &drive) in current.iter().enumerate() {
+        if drive as usize >= THRESHOLD {
+            *spikes.get_mut(count)? = i as u8;
+            count += 1;
+        }
+    }
+    (count == ACTIVE).then_some(Frame(spikes))
+}
+
 /// Holds one event's worth of recurrent spikes. A new state starts a new turn.
 /// An unsupported prefix stays silent until a new turn begins.
 #[derive(Default)]
@@ -173,19 +191,12 @@ impl SequenceMemory {
     /// A motor channel needs independent drive from at least THRESHOLD cells.
     /// Partial frames, silence and ambiguous superpositions are not decoded.
     pub fn response(&self, state: &State) -> Option<Frame> {
-        let mut current = [0u8; CHANNELS];
-        for id in state.recent(self.width())?.fired() {
-            self.cells[id].outgoing.excite(&mut current);
-        }
-        let mut spikes = [0; ACTIVE];
-        let mut count = 0;
-        for (i, &drive) in current.iter().enumerate() {
-            if drive as usize >= THRESHOLD {
-                *spikes.get_mut(count)? = i as u8;
-                count += 1;
-            }
-        }
-        (count == ACTIVE).then_some(Frame(spikes))
+        decode(
+            state
+                .recent(self.width())?
+                .fired()
+                .map(|id| self.cells[id].outgoing),
+        )
     }
 
     pub fn predict(&self, events: &[Frame]) -> Option<Frame> {

@@ -7,6 +7,7 @@ use serde::Serialize;
 use std::{mem::size_of, time::Instant};
 
 pub(super) mod scale;
+pub(super) mod structure;
 
 type Turn = Vec<Frame>;
 struct Case {
@@ -126,6 +127,7 @@ use Method::*;
 
 enum Model {
     Brain(SequenceMemory),
+    Pool(brain_core::sequence::GrowingMemory),
     Table(Vec<(Turn, Frame)>, usize),
 }
 
@@ -140,6 +142,7 @@ impl Model {
     fn teach(&mut self, x: &[Frame], y: Frame) -> Result<()> {
         match self {
             Self::Brain(n) => n.teach(x, y),
+            Self::Pool(n) => n.teach(x, y),
             Self::Table(rows, _) => {
                 if let Some((_, v)) = rows.iter_mut().find(|(k, _)| k == x) {
                     *v = y
@@ -153,6 +156,7 @@ impl Model {
     fn predict(&self, x: &[Frame]) -> Option<Frame> {
         match self {
             Self::Brain(n) => n.predict(x),
+            Self::Pool(n) => n.predict(x),
             Self::Table(rows, min) => {
                 let mut matches = rows.iter().filter(|(k, _)| {
                     k.len() == x.len()
@@ -171,6 +175,7 @@ impl Model {
     fn bytes(&self) -> usize {
         match self {
             Self::Brain(n) => n.allocated_bytes(),
+            Self::Pool(n) => n.allocated_bytes(),
             Self::Table(rows, _) => {
                 size_of::<Vec<(Turn, Frame)>>()
                     + rows.capacity() * size_of::<(Turn, Frame)>()

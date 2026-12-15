@@ -91,7 +91,7 @@ struct Capacity {
     bytes: usize,
 }
 
-fn write(n: &mut Model, x: &[Frame], y: Frame) -> Result<bool> {
+pub(super) fn write(n: &mut Model, x: &[Frame], y: Frame) -> Result<bool> {
     match n.teach(x, y) {
         Ok(()) => Ok(true),
         Err(BrainError::Task(_)) => Ok(false),
