@@ -35,3 +35,6 @@ pub use encoding::*;
 
 /// Reference spiking circuit for causal learning experiments.
 pub mod circuit;
+
+/// Sparse recurrent sequence memory.
+pub mod sequence;
