@@ -1,5 +1,66 @@
 # Can the circuit finish a sentence it has never heard?
 
+The new CPU experiment learned to generate short replies, including the end signal, for combinations absent from its lessons. An explicit conditional frequency table matched it. The independent [follow-up](continuation-support.md) tests when the circuit should stay silent and whether a single new lesson can change what it says.
+
+## Try a new name
+
+Use the `research/sequence-memory` branch. The [small lesson](../examples/speak.txt) first shows eight exchanges. Then it introduces Nova once with Sol. It never shows a reply pairing Nova with Juno.
+
+```sh
+cargo run --quiet --locked --no-default-features -p brain-lab --example sequence -- speak --support shared < examples/speak.txt
+```
+
+The following excerpt pairs each line of input with its output. Lines beginning with `>` ask for a continuation and make no changes. Plain lines teach every word and the ending.
+
+```text
+> nova calls juno ?
+[silent]
+nova calls sol ? green meets blue
+before feedback · 0 right · 0 wrong · 8 silent · 331 cells
+> nova calls juno ?
+"green" "meets" "gold" [end]
+> juno calls nova ?
+[silent]
+```
+
+Run the lesson again with a different teaching. In the fresh session the same two queries with Nova first should now begin with “silver”.
+
+```sh
+sed 's/green/silver/g' examples/speak.txt | target/debug/examples/sequence speak --support shared
+target/debug/examples/sequence speak --support shared < examples/speak-sparse.txt
+```
+
+The [second example](../examples/speak-sparse.txt) shows a failure after less varied experience. The two demonstrations have different vocabularies. The [matched comparison](continuation-support.md#variety-helped-where-repetition-failed) tests variety at the same presentation count and vocabulary size. For an interactive, empty session run `target/debug/examples/sequence speak --support shared`. To start with the full demonstration and keep teaching, use `cat examples/speak.txt - | target/debug/examples/sequence speak --support shared`. Exit with Ctrl-D. No vocabulary, history or weights are written to disk.
+
+### What the demonstration supplies
+
+| Supplied by us | Changed by experience |
+| --- | --- |
+| Case-sensitive splitting on whitespace, a seeded sparse pattern per word and a reserved end pattern | Which delayed sensory contacts recruit a detector |
+| An exact match index, the 12-event window, competition and the signed update rule | Each detector's signed weights to the 180 motor channels |
+| A leading `>` asks for generation. A question mark in a line has no special meaning. | Which output pattern wins, including the event that ends generation |
+| Optional rules that suppress responses when too little of the prompt is familiar | Which delayed pairs can support a response |
+| An exact decoder and a limit of 12 generated events | The vocabulary of observed surface forms the host can display |
+
+The [text host](../crates/brain-lab/examples/sequence/speak.rs) buffers the current line, displays predictions and feeds generated spikes back into the same circuit. During teaching only the earlier frames reach the predictor. Predictions never teach themselves. Unknown output patterns print as `[undecoded]`. The displays `[silent]`, `[end]` and `[limit]` distinguish lost support, a predicted stop and the generation cap. Quoted strings always come from the learned display vocabulary. An incomplete reply remains visible.
+
+The default `speak` mode is open. The example explicitly enables `--support shared`. This programmed check requires some active delay to have fired together with every other delay through learned pair detectors. Different pairs can have been learned in separate experiences. This rule can stop valid generations. It cannot choose a new word.
+
+```mermaid
+flowchart TD
+  P[Recent sensory spikes] --> D[Active single and paired delay cells]
+  D --> M[Learned signed motor weights]
+  M --> C[Competition between complete patterns]
+  D -.->|Optional inhibition| C
+  C --> S[Silence or learned end]
+  C --> G[Next spike pattern]
+  G -->|During generation| P
+  G --> V[Exact text display]
+  O[Next actual event] -->|During teaching only| M
+```
+
+This is a separate model from the earlier recurrent circuit and the default chat interface. The detector bank can grow without a fixed cell budget. It uses discrete coincidence and signed weights, with no membrane-voltage dynamics. An incompatible second observation can cancel the first vote. There is no special correction command or language grammar.
+
 ## Plan recorded before implementation
 
 The [sequence circuit](sequence-memory.md) could recall taught endings but usually stayed silent on new combinations. Try predicting **a whole new continuation**, including when to stop. Give the learner the next event only after predicting it. On a frozen test, feed each prediction back as the next input. Never supply the correct intermediate words, a target length, a list of possible answers or a second attempt.
@@ -58,3 +119,14 @@ The circuit completed both orientations under opposite conventions for every hel
 **Real-time performance is lower.** During training, 42,022 of 78,336 individual events were forecast correctly, 11,262 incorrectly and 25,052 with silence. Before observation of each new line the circuit produced 3,829 exact free generations, 2,502 wrong finished replies, 1,152 partial replies and 1,733 silences. No complete replies were credited for merely predicting one word. Each trained model recruited 3,299 cells with 2,375,280 bytes of signed motor weights alone. Allocation overhead, detector contacts, temporary state and any text vocabulary cost extra.
 
 The [per-seed report](results/continuation.jsonl) compares the [circuit](../crates/brain-core/src/sequence/delay.rs), [controls](../crates/brain-lab/examples/sequence/eval/continuation/baselines.rs) and [teacher](../crates/brain-lab/examples/sequence/eval/continuation.rs). The index stores exact one- and two-event sensory patterns at given delays. It is real associative storage. The whole-symbol control counts competing next words for the same predictors and takes the strongest positive majority margin. **There is no evidence of a neural advantage here.** There is evidence that pairing earlier events supports novel combinations under these particular conditions.
+
+
+## Reproduce the main comparison
+
+```sh
+cargo run --quiet --locked --no-default-features -p brain-lab --example sequence -- continue-eval --seed 97001 --seeds 16 --json
+cargo test --locked -p brain-core sequence::delay
+cargo test --locked --no-default-features -p brain-lab --example sequence
+```
+
+The [support and exposure study](continuation-support.md) uses separate worlds for the follow-up. Run `python3 scripts/check-sequence.py` to compare all nine CPU reports to their recorded results.

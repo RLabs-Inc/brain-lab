@@ -51,3 +51,31 @@ The three-line [sparse example](../examples/speak-sparse.txt) did not support th
 On fresh seeds 99001–99008 introduce the new entity in the first position with a single partner. For both teachers and each of the four cues, start from a separate copy of the identical background learner. Test the other eleven partners before and after the single lesson. Include a counterfactual lesson with a different, previously unseen output name for the new entity. Count success only if the entire generated sequence ends correctly under **both assignments** for the identical prompt. Check all other cues and reversed roles. Compare open, shared, singles and a whole-symbol conditional table, all trained from scratch on the same lines. A gain over zero exposure would show dependence on prior experience. Require perfect same-role transfer to call a given tested dose sufficient here. Any observed threshold is specific to this language and design.
 
 On development seed 42 the paired circuit went from 0/88 to 88/88 between one and two partners per role. This changes both variety and total examples. Before the reserved run add a matched control. Repeat the same 48 one-partner lines a second time in the original order. Compare with 96 distinct lines. The new name gets just one demonstration in both arms. Keep the 48 unique and 96 repeated conditions distinct in the data.
+
+## Variety helped where repetition failed
+
+Eight fresh worlds, two teachers, four cues and eleven new partners give **704 paired probes** for the same role at each level of prior experience. Each probe must follow two different teachings about the new name. The model sees exactly one of those teachings in each copy. Every complete answer must change to follow its own lesson.
+
+| Prior partners per entity per role and cue | Unique lines | Presentations | Open /704 | Shared /704 | Singles /704 | Conditional table /704 |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| 1 | 48 | 48 | 0 | 0 | 0 | 0 |
+| 1 | 48 | 96 | 0 | 0 | 0 | 0 |
+| 2 | 96 | 96 | 704 | 704 | 0 | 704 |
+| 3 | 144 | 144 | 704 | 704 | 0 | 704 |
+| 6 | 288 | 288 | 704 | 704 | 0 | 704 |
+
+Before teaching the new name no arm got the answer right, even under the first assignment alone. With one partner per role the shared circuit was silent on all 704 first-assignment probes. After repeating those 48 lines it finished all 704 replies **incorrectly**. With the same number of presentations spread over two partners per role, it followed both assignments every time. That is a result about these particular examples. Even with partner count held fixed, the connectivity of the training pairs could matter.
+
+At two, three and six prior partners the open circuit and conditional table each got 176/704 reversals and 528/4,224 other-cue probes correct under both assignments. Shared got 0/704 reversals and 176/4,224 other-cue probes at each of those levels. Variation helped inside a familiar construction. It did little to establish the new word's use across constructions. These are correlated tests on eight worlds.
+
+The before-lesson paired count is necessarily zero because the same unmodified learner cannot produce two different targets for one prompt. Individual assignment counts and the single-delay control are more informative. The [per-seed report](results/continuation-exposure.jsonl) retains both scores, including mistakes. The [evaluator](../crates/brain-lab/examples/sequence/eval/continuation/exposure.rs) clones the background circuit before each teaching, then freezes it during every test.
+
+### Replay the checks
+
+```sh
+cargo run --quiet --locked --no-default-features -p brain-lab --example sequence -- support --seed 98001 --seeds 16 --json
+target/debug/examples/sequence exposure --seed 99001 --seeds 8 --json
+```
+
+The [interactive example](continuation.md#try-a-new-name) makes the same distinction between a new partner and a new role in a smaller, hand-written setting. Its result is a demonstration. None of its words enter the randomized tests.
