@@ -28,6 +28,7 @@ struct MotorSynapse {
 struct Cell {
     voltage: f32,
     fired: bool,
+    exposed: bool,
     outgoing: [MotorSynapse; 2],
 }
 
@@ -57,7 +58,7 @@ impl Circuit {
         })
     }
 
-    /// Forget all short-lived activity, retaining only wiring and weights.
+    /// Retain wiring, motor weights and exposure bits across episodes.
     pub fn reset(&mut self) {
         for cell in &mut self.hidden {
             cell.voltage = 0.0;
@@ -104,6 +105,25 @@ impl Circuit {
         self.motor_choice(0.0)
     }
 
+    /// Experimental recognition gate. Compare support in currently firing
+    /// cells with background exposure across the entire hidden population.
+    pub fn familiar_response(&self) -> Option<Action> {
+        let mut exposed = 0usize;
+        let mut active = 0usize;
+        let mut overlap = 0usize;
+        for cell in &self.hidden {
+            exposed += usize::from(cell.exposed);
+            active += usize::from(cell.fired);
+            overlap += usize::from(cell.fired && cell.exposed);
+        }
+        let baseline = exposed as f64 / self.hidden.len() as f64;
+        if overlap as f64 > (1.0 + baseline) * 0.5 * active as f64 {
+            self.direction()
+        } else {
+            None
+        }
+    }
+
     fn motor_choice(&self, margin: f32) -> Option<Action> {
         let mut drive = 0.0;
         let mut active = 0;
@@ -136,6 +156,7 @@ impl Circuit {
         }
         for cell in &mut self.hidden {
             for edge in &mut cell.outgoing {
+                cell.exposed |= edge.eligibility > 0.0 && reward != 0.0;
                 edge.weight = (edge.weight + reward * edge.eligibility).clamp(-16.0, 16.0);
                 edge.eligibility = 0.0;
             }
@@ -143,13 +164,25 @@ impl Circuit {
         Ok(())
     }
 
-    /// Copy only motor weights. A readout from different sensory wiring is invalid.
+    /// Optional second transfer for the familiarity diagnostic only.
+    pub fn copy_exposure_from(&mut self, other: &Self) -> Result<()> {
+        if self.wiring != other.wiring {
+            return Err(BrainError::InvalidConfig("Circuit wiring mismatch".into()));
+        }
+        for (dst, src) in self.hidden.iter_mut().zip(&other.hidden) {
+            dst.exposed = src.exposed;
+        }
+        Ok(())
+    }
+
+    /// Transfer motor weights without exposure bits or transient activity.
     pub fn copy_weights_from(&mut self, other: &Self) -> Result<()> {
         if self.wiring != other.wiring {
             return Err(BrainError::InvalidConfig("Circuit wiring mismatch".into()));
         }
         self.reset();
         for (dst, src) in self.hidden.iter_mut().zip(&other.hidden) {
+            dst.exposed = false;
             for (a, b) in dst.outgoing.iter_mut().zip(src.outgoing) {
                 a.weight = b.weight;
             }
@@ -184,6 +217,27 @@ mod tests {
         assert_eq!(n.response(), None);
         n.step(&[0, 1, 2, 3])?;
         assert_eq!(n.response(), Some(Action::Right));
+        Ok(())
+    }
+
+    #[test]
+    fn support_is_learned_and_saturation_forces_abstention() -> Result<()> {
+        // Alternating signs give the first cell all the excitation.
+        let mut positive = false;
+        let mut n = Circuit::new(8, 2, || {
+            positive = !positive;
+            positive
+        })?;
+        n.step(&[0, 1, 2, 3, 4, 5, 6, 7])?;
+        n.act(Action::Left);
+        n.feedback(0.0)?;
+        assert!(!n.hidden[0].exposed);
+        n.act(Action::Left);
+        n.feedback(1.0)?;
+        assert_eq!(n.familiar_response(), Some(Action::Left));
+        n.hidden[1].exposed = true;
+        assert_eq!(n.familiar_response(), None);
+        assert_eq!(n.response(), Some(Action::Left));
         Ok(())
     }
 

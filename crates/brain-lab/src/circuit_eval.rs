@@ -128,8 +128,11 @@ impl Lesson {
             n.feedback(if shifted { previous } else { reward })?;
             previous = reward;
         }
+        // The two original motor decisions read weights only. The third
+        // diagnostic also uses one exposure bit per cell, copied separately.
         let mut clean = self.fresh(size)?;
         clean.copy_weights_from(&n)?;
+        clean.copy_exposure_from(&n)?;
         Ok(clean)
     }
 }
@@ -154,6 +157,9 @@ struct Score {
     direction_exact: usize,
     direction_pairs: usize,
     direction_abstentions: usize,
+    familiar_exact: usize,
+    familiar_pairs: usize,
+    familiar_abstentions: usize,
     #[serde(skip)]
     complete: [bool; 10],
 }
@@ -169,11 +175,15 @@ fn test(
     for (i, [a, b]) in PAIRS.into_iter().enumerate() {
         let before = score.exact;
         let before_direction = score.direction_exact;
+        let before_familiar = score.familiar_exact;
         for pair in [[a, b], [b, a]] {
             present(n, words, pair, gap, clear)?;
             let prediction = n.response();
             let direction = n.direction();
+            let familiar = n.familiar_response();
             let target = Some(label(pair, alternate));
+            score.familiar_abstentions += usize::from(familiar.is_none());
+            score.familiar_exact += usize::from(familiar == target);
             score.abstentions += usize::from(prediction.is_none());
             score.exact += usize::from(prediction == target);
             score.direction_abstentions += usize::from(direction.is_none());
@@ -181,9 +191,30 @@ fn test(
         }
         score.complete[i] = score.exact == before + 2;
         score.pairs += usize::from(score.complete[i]);
+        score.familiar_pairs += usize::from(score.familiar_exact == before_familiar + 2);
         score.direction_pairs += usize::from(score.direction_exact == before_direction + 2);
     }
     Ok(score)
+}
+
+#[derive(Default, Serialize)]
+struct Replies {
+    margin: usize,
+    direction: usize,
+    familiarity: usize,
+}
+
+impl Replies {
+    fn probe(&mut self, n: &mut Circuit, first: &[usize], second: &[usize]) -> Result<()> {
+        n.reset();
+        n.step(first)?;
+        n.step(&[])?;
+        n.step(second)?;
+        self.margin += usize::from(n.response().is_some());
+        self.direction += usize::from(n.direction().is_some());
+        self.familiarity += usize::from(n.familiar_response().is_some());
+        Ok(())
+    }
 }
 
 #[derive(Serialize)]
@@ -200,8 +231,10 @@ struct Run {
     short: Score,
     long: Score,
     noisy: Score,
-    unfamiliar_answers: usize,
-    unfamiliar_directions: usize,
+    unfamiliar: Replies,
+    new_first: Replies,
+    new_second: Replies,
+    repeat: Replies,
 }
 
 fn trial(seed: u64, hidden: usize) -> Result<Run> {
@@ -230,7 +263,21 @@ fn trial(seed: u64, hidden: usize) -> Result<Run> {
         false,
     )?;
     let reset = test(&mut n, &lesson.words, 1, true, false)?;
-    let unfamiliar = test(&mut n, &lesson.novel, 1, false, false)?;
+    // These prompts have no correct direction. Never assign a dummy label.
+    let mut unfamiliar = Replies::default();
+    let mut new_first = Replies::default();
+    let mut new_second = Replies::default();
+    let mut repeat = Replies::default();
+    for (i, first) in lesson.words.iter().enumerate() {
+        repeat.probe(&mut n, first, first)?;
+        for (j, second) in lesson.words.iter().enumerate() {
+            if i != j {
+                unfamiliar.probe(&mut n, &lesson.novel[i], &lesson.novel[j])?;
+                new_first.probe(&mut n, &lesson.novel[i], second)?;
+                new_second.probe(&mut n, first, &lesson.novel[j])?;
+            }
+        }
+    }
     if frozen.direction_abstentions != 20 || reset.direction_pairs > 3 {
         return Err(BrainError::Task(
             "A circuit control exceeded its mathematical bound".into(),
@@ -249,9 +296,48 @@ fn trial(seed: u64, hidden: usize) -> Result<Run> {
         short: test(&mut n, &lesson.words, 0, false, false)?,
         long: test(&mut n, &lesson.words, 3, false, false)?,
         noisy: test(&mut n, &lesson.noisy, 1, false, false)?,
-        unfamiliar_answers: 20 - unfamiliar.abstentions,
-        unfamiliar_directions: 20 - unfamiliar.direction_abstentions,
+        unfamiliar,
+        new_first,
+        new_second,
+        repeat,
     })
+}
+
+impl Run {
+    fn print(&self) {
+        println!("\nSeed {} · {} hidden cells · original margin passes {}/3 changed and {}/7 retained pairs under both teachers", self.seed,self.hidden,self.changed,self.retained);
+        println!(
+            "{:<22} {:>8} {:>10} {:>12}",
+            "Pairs correct /10", "margin", "direction", "familiarity"
+        );
+        for (name, row) in [
+            ("Learned", &self.learned),
+            ("Other teacher", &self.alternate),
+            ("Frozen", &self.frozen),
+            ("Shifted feedback", &self.shifted),
+            ("Reset after cue one", &self.reset),
+            ("Short gap", &self.short),
+            ("Long gap", &self.long),
+            ("Noisy", &self.noisy),
+        ] {
+            println!(
+                "{name:<22} {:>8} {:>10} {:>12}",
+                row.pairs, row.direction_pairs, row.familiar_pairs
+            );
+        }
+        println!("Unsupported replies (lower is better)");
+        for (name, row) in [
+            ("Both new /20", &self.unfamiliar),
+            ("First new /20", &self.new_first),
+            ("Second new /20", &self.new_second),
+            ("Same cue twice /5", &self.repeat),
+        ] {
+            println!(
+                "{name:<22} {:>8} {:>10} {:>12}",
+                row.margin, row.direction, row.familiarity
+            );
+        }
+    }
 }
 
 pub fn run(args: Args) -> Result<()> {
@@ -262,7 +348,6 @@ pub fn run(args: Args) -> Result<()> {
         println!(
             "CPU · 20 training trials per circuit · 10 reversed pairs · 8 clear the additive bound"
         );
-        println!("  seed cells  learn  other   flip  keep   cold  shift  reset   gap0  gap3  noisy   unfamiliar replies");
     }
     for step in 0..args.seeds {
         for size in [540, 4096] {
@@ -273,9 +358,7 @@ pub fn run(args: Args) -> Result<()> {
                     serde_json::to_string(&r).map_err(|e| BrainError::Task(e.to_string()))?
                 );
             } else {
-                println!("{:>6} {:>5} {:>6} {:>6} {:>4}/3 {:>3}/7 {:>6} {:>6} {:>6} {:>6} {:>5} {:>6} {:>8}/20",
-                    r.seed,r.hidden,r.learned.pairs,r.alternate.pairs,r.changed,r.retained,r.frozen.pairs,
-                    r.shifted.pairs,r.reset.pairs,r.short.pairs,r.long.pairs,r.noisy.pairs,r.unfamiliar_answers);
+                r.print();
             }
         }
     }
@@ -318,7 +401,7 @@ mod tests {
         assert_eq!(r.frozen.abstentions, 20);
         assert!(r.reset.pairs <= 3);
         assert!(r.learned.direction_pairs >= r.learned.pairs);
-        assert!(r.unfamiliar_directions >= r.unfamiliar_answers);
+        assert!(r.unfamiliar.direction >= r.unfamiliar.margin);
         assert_eq!(
             serde_json::to_string(&r).unwrap(),
             serde_json::to_string(&trial(23, 540)?).unwrap()
