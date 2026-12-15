@@ -1,6 +1,6 @@
 # How a turn becomes a memory
 
-This describes `chat`. The [learning inventory](learning-claims.md) covers the other experiments. Neither the [small spiking circuit](circuit.md) nor the [learned word roles](role-experiment.md) currently supplies chat answers.
+This describes `chat`. For the separate CPU experiment with recurrent activity, shared growth and optional pruning, see [where the cells sit](sequence-memory.md#where-the-cells-sit). The [learning inventory](learning-claims.md) covers the other experiments. Neither the [small spiking circuit](circuit.md) nor the [learned word roles](role-experiment.md) currently supplies chat answers.
 
 Consider two statements and a question.
 

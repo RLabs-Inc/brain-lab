@@ -41,6 +41,30 @@ cargo test --locked -p brain-core sequence::
 
 Without `listen`, a bare phrase makes a read-only prediction. A following `=> word` supplies the outcome. The phrase and outcome may share a line. In that case the prediction still comes first.
 
+## Where the cells sit
+
+These are functional connections. The CPU circuit has no physical coordinates or distances. In the interactive example a word activates 20 of 180 sensory channels. On the first word, 20 onset cells fire. For each later word the new input and the preceding firing cells jointly determine which context cells fire.
+
+```mermaid
+flowchart TD
+  W[One word] --> S[20 sensory spikes]
+  S -->|First event| O[Onset cells]
+  S -->|Later events| C[Context cells compete within each active channel]
+  O --> F[Current firing population]
+  C --> F
+  F -->|Remember for one event| P[Previous population]
+  P -->|Learned incoming contacts| C
+  F --> M[Learned motor contacts]
+  M --> V[Count votes on 180 output channels]
+  V --> D[Decode a complete pattern or stay silent]
+  T[Observation after prediction] -.->|Recruit during teaching| C
+  T -.->|Replace outgoing contacts| M
+```
+
+The fixed version reserves 32 context cells per channel, or 5,760 in total. The growing version starts with none and by default allows 1,440 across all channels. Both have 180 additional onset cells. Only the selected population votes for an answer. Neither the full pool nor the vocabulary votes.
+
+**How a memory can disappear.** Imagine 20 cells once voted for an answer. A later lesson uses seven of the same cells and replaces their votes with a disjoint answer. On the original cue, those same 20 cells still fire. The split is now 13 votes to seven. Neither answer reaches the required 14. The [contact diagnostic](sequence-layout.md) checks this mechanism on real runs.
+
 ## What we gave the system
 
 | Programmed by us | Learned during interaction |
