@@ -29,3 +29,33 @@ The primary criterion is answering all taught permutations while declining all w
 The locked CPU build on an M1 Max, seeds 42–44, got 36/36 taught permutations and gave 0/36 replies to withheld orderings. Both teachers were right on 66/66 identical prompts. The last-two-symbol control recalled 35/36 taught permutations but answered **35/36** unsupported ones. The full circuit declined every first encounter, retained all 63 untouched outcomes after corrections and recalled 66/66 mildly perturbed prompts. The tolerant episode table did equally well with far less storage. At the 14-spike boundary, a distinct but very similar first cue triggered an unsupported answer in every development run.
 
 Every development circuit accepted 32 different beginnings with one common ending and rejected the next 32 without damaging accepted memories. This localized capacity limit also applies when other columns still have plenty of room. No threshold or model changes were made before replication.
+
+## Replication on the reserved seeds
+
+Numbers are totals from the [raw counts per seed](results/sequence.jsonl). A hit requires exactly the correct 20 active output channels. All 22 first guesses on unobserved targets abstained for the recurrent circuit in each world. "Both teachers" counts a prompt only if a separately trained circuit with a rotated teaching vocabulary also returns the new answer.
+
+| Method | Taught orders /384 | Unsupported order replies /384 ↓ | Noisy hits /704 | Both teachers /704 | Untouched after edits /672 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Recurrent | 384 | 0 | 704 | 704 | 672 |
+| Exact sequence table | 384 | 0 | 0 | 704 | 672 |
+| Tolerant sequence table | 384 | 0 | 704 | 704 | 672 |
+| Last two events only | 376 | 376 | 681 | 696 | 664 |
+| Frozen | 0 | 0 | 0 | 0 | 0 |
+| Shuffled observations | 13 | 0 | 24 | 24 | 22 |
+| Recurrent input disconnected | 0 | 0 | 0 | 0 | 0 |
+
+The full network passed both directions on 160/160 ring pairs and all 32 edits. No replies on the untaught diagonals (320), repetitions (160), new starts (320), new endings (320), wholly new pairs (320), insertions (384) or deletions (384). All three pulse positions of an adjacent pair in the four-event test are covered in both splits. Only the full ordering is new. The twelve four-event orders within a world are correlated. The disconnected arm removes recurrent contacts after teaching and stays disconnected, so its edit score is unavailable.
+
+**The memory passed the ordering test.** We explicitly supplied a mechanism for distinguishing prefixes. The learned part is the particular connectivity and sensory output driven by experience. No model learned a general language rule. The shuffled model kept input familiarity but rarely retrieved the right value. This separates recognizing an experience from learning what followed it.
+
+**There is no efficiency win here.** On this small workload the circuit used 380,176 bytes versus 2,920 for either table. The median of per-seed mean response times was about 20.8 µs for the circuit, 1.9 µs for the tolerant table and 0.14 µs for the exact table. These rough measurements cover 22 clean probes per seed in the locked development build on an Apple M1 Max. Byte counts cover the persistent model and its allocated buffers, excluding allocator overhead, temporary state, text decoding and the evaluator. The explicit baselines retain every cue sequence. A tolerant table compares corresponding frames and requires at least 14 common spikes per position.
+
+### Failures
+
+- All 32 circuits returned a learned answer to a deliberately different first cue sharing 14 of 20 spikes. At 13 none did. The same tolerance responsible for noise recovery can merge distinct inputs. New random words almost never produce such a close collision.
+- With a common ending, each circuit accepted 32 lessons and refused 32. Across 1,024 refused updates the learned state remained unchanged. No accepted answers were lost in this stress test. That is a particular load pattern, not a general capacity guarantee.
+- The same prefix with two possible continuations is ambiguous. The output weights implement a latest-observation policy. A confident continuation may be wrong. There is no learned uncertainty, abstraction or inference of a speaker's intent.
+
+## Follow-up test before implementing online listening
+
+Can the same circuit learn while seeing one frame at a time, without replaying the turn? Use each actual next event as the teaching signal. Make a prediction before receiving that event. Give the model a fresh state at the start of each line. Leave its weights intact. Compare the first and second presentation of the same stream and count behavior after a changed continuation. Exercise an alternation where the previous continuation is systematically wrong. Keep these checks separate from the explicit-outcome benchmark above.
