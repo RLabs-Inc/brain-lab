@@ -412,6 +412,8 @@ pub fn build_network_config(io_size: usize, config: &TextConfig) -> NetworkConfi
         });
     }
 
+    net.learning.reward_stdp.stdp.trace_decay = config.trace_decay;
+    net.learning.reward_stdp.eligibility_decay = config.elig_decay;
     net
 }
 
@@ -847,7 +849,7 @@ pub struct ModeArgs {
 #[derive(Args, Debug)]
 #[command(next_help_heading = "Experiment")]
 pub struct ExperimentArgs {
-    /// Random seed for reproducibility
+    /// Seed for token patterns and network wiring (Metal wiring uses the low 32 bits)
     #[arg(long, default_value_t = 42)]
     pub seed: u64,
 
@@ -1851,10 +1853,15 @@ mod tests {
 
     #[test]
     fn elig_decay_explicit_value() {
-        let args = parse("brain-lab --elig-decay 0.85");
+        let args = parse("brain-lab --elig-decay 0.85 --trace-decay 0.72");
         assert!((args.elig_decay - 0.85).abs() < f32::EPSILON);
         let config = build_text_config(&args).unwrap();
         assert!((config.elig_decay - 0.85).abs() < f32::EPSILON);
+        let network = build_network_config(100, &config);
+        assert!(network.learning.rule.uses_reward());
+        let reward = &network.learning.reward_stdp;
+        assert!((reward.eligibility_decay - 0.85).abs() < f32::EPSILON);
+        assert!((reward.stdp.trace_decay - 0.72).abs() < f32::EPSILON);
     }
 
     // ── gen_seed and gen_length ──

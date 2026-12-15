@@ -366,12 +366,9 @@ pub(super) fn run() -> Result<(), Box<dyn std::error::Error>> {
         None
     };
 
-    let mut network = GpuNetwork::from_config_gpu(&gpu_device, &kernels, &net_config, 42)?;
-
-    // Wire CLI elig_decay into all synapse groups (reconciles synapse.rs default with CLI value)
-    for syn in &mut network.synapses {
-        syn.elig_decay = args.elig_decay;
-    }
+    let mut network = GpuNetwork::from_config_gpu(
+        &gpu_device, &kernels, &net_config, text_config.seed as u32,
+    )?;
 
     // Enable Brain v2 mechanisms if requested
     if v2_config.any_enabled() {
