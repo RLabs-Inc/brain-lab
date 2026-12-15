@@ -32,7 +32,7 @@ pub use cli::{
 // Re-export adaptive functions for external use
 pub use adaptive::{
     WeightStats, compute_weight_stats, compute_adaptive_plasticity,
-    compute_adaptive_neurogenesis, drift_chemical_profiles, count_network_derived,
+    compute_adaptive_neurogenesis, drift_chemical_profiles,
     adapt_ne_multiplier, adapt_serotonin_multiplier,
     continuous_prune_percentile, scaled_drift_rate, rolling_c_diff_std,
     adaptive_distance_cost, adaptive_weight_variance,
@@ -471,9 +471,6 @@ pub(super) fn run() -> Result<(), Box<dyn std::error::Error>> {
     // Satisfaction tracking for adaptive serotonin multiplier (sliding window)
     let mut satisfaction_history: Vec<bool> = Vec::with_capacity(20);
 
-    // Teaching current: adaptive in free mode (scales with error)
-    let mut prev_accuracy: f32 = 0.0;
-
     // Best generation tracking across epochs
     let mut best_gen = BestGeneration::default();
 
@@ -493,7 +490,6 @@ pub(super) fn run() -> Result<(), Box<dyn std::error::Error>> {
 
     // Chemical profiles per synapse group role (mutable in free mode for adaptive drift)
     let mut profiles = build_chemical_profiles(text_config.feedback, args.free);
-    let mut prev_epoch_c_diff: Option<f32> = None;
 
     // Extract values we need after text_config is moved
     let max_waves = text_config.max_waves;
@@ -519,7 +515,6 @@ pub(super) fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut display = ExperimentDisplay::new(display_mode);
 
     // ── Beautiful box-drawn header ──
-    let (derived_count, partially_derived_count, total_params) = count_network_derived(&args);
     let synapse_groups: Vec<(String, usize)> = network
         .synapses
         .iter()
@@ -563,9 +558,6 @@ pub(super) fn run() -> Result<(), Box<dyn std::error::Error>> {
         neuro_interval: args.neuro_interval,
         neuro_capacity,
         io_scale: args.io_scale,
-        derived_count,
-        partially_derived_count,
-        total_params,
         display_mode: args.display.clone(),
         verify: args.verify,
         gen: args.gen,
@@ -688,6 +680,9 @@ pub(super) fn run() -> Result<(), Box<dyn std::error::Error>> {
         let epoch = task.current_epoch();
         let total = task.total_epochs();
 
+        // Use the last completed replay for the whole epoch, including the log.
+        let teach_strength = adaptive::teaching_strength(args.free, &task.history, vocab_size);
+
         // Reset neuron state between epochs (GPU-accelerated, preserves learned weights + TD baseline)
         network.reset_gpu(&gpu_device, &kernels)?;
 
@@ -705,7 +700,8 @@ pub(super) fn run() -> Result<(), Box<dyn std::error::Error>> {
                 continue;
             }
 
-            // 2. Inject each signal amplitude + cascade
+            // Count the output response before teaching adds its own spikes.
+            let output_before = network.populations[2].total_spikes();
             for &amplitude in &step.signal_amplitudes {
                 let currents = vec![amplitude; input_indices.len()];
                 let injection = Injection {
@@ -719,25 +715,19 @@ pub(super) fn run() -> Result<(), Box<dyn std::error::Error>> {
                 total_waves += result.waves;
             }
 
-            // 3. Measure C_diff on output traces (synapses[1] = middle→output post_trace)
-            let c_diff = measurement.measure_char_differential(
-                &gpu_device,
-                &kernels,
-                &network.synapses[1].post_trace,
-                step.target_char,
-            )?;
+            // A silent response can retain traces from the previous teacher.
+            // Skip both reward and TD updates for silence, but still teach.
+            // Nonzero ties can carry a graded target-vs-rest differential.
+            let response = training_response(output_before, network.populations[2].total_spikes(), || {
+                measurement.measure_char_differential(
+                    &gpu_device,
+                    &kernels,
+                    &network.synapses[1].post_trace,
+                    step.target_char,
+                )
+            })?;
 
             // 4. Teach: inject target char pattern on OUTPUT population
-            // In free mode, teaching current scales with error: teach hard when
-            // wrong, gently when close. The network earns the right to ignore
-            // teaching by being correct. Floor at 1/vocab_size (chance level).
-            let teach_strength = if args.free {
-                let teaching_floor = (1.0 / vocab_size as f32).max(0.01);
-                let error = (1.0 - prev_accuracy).clamp(teaching_floor, 1.0);
-                250.0 * error
-            } else {
-                250.0
-            };
             let target_indices = encoder
                 .encode_with_noise(step.target_char, step.teach_noise)
                 .unwrap_or_default();
@@ -757,6 +747,11 @@ pub(super) fn run() -> Result<(), Box<dyn std::error::Error>> {
                 total_spikes += teach_result.total_spikes;
                 total_waves += teach_result.waves;
             }
+
+            let Some(c_diff) = response else {
+                last_chemicals = Neurochemistry::none();
+                continue;
+            };
 
             // 5. Reward: TD prediction error (if enabled) or task-level reward
             //    In free mode: adapt TD alpha, error window, surprise threshold,
@@ -929,17 +924,8 @@ pub(super) fn run() -> Result<(), Box<dyn std::error::Error>> {
                     // Session Q: adaptive Metal kernel parameters
                     adaptive_kernel_params.grid_size =
                         adaptive::adapt_grid_size(neuro_alive);
-                    // Use previous epoch's accuracy trajectory (this epoch not tested yet)
-                    let prev_prev_accuracy = if c_diff_history.len() >= 2 {
-                        // Approximate: if recent C_diff is improving, accuracy likely improving
-                        let recent = c_diff_history[c_diff_history.len() - 1];
-                        let prior = c_diff_history[c_diff_history.len() - 2];
-                        if recent > prior { prev_accuracy - 0.02 } else { prev_accuracy + 0.02 }
-                    } else {
-                        0.0
-                    };
                     adaptive_kernel_params.combination_mode =
-                        adaptive::adapt_death_pressure_mode(prev_accuracy, prev_prev_accuracy);
+                        adaptive::death_pressure_from_history(&task.history);
                     adaptive_kernel_params.birth_sigmoid_k =
                         adaptive::adapt_birth_sigmoid_k(neuro_alive, neuro_capacity);
                     p
@@ -982,79 +968,48 @@ pub(super) fn run() -> Result<(), Box<dyn std::error::Error>> {
             0.0
         };
 
-        // ── Testing phase ───────────────────────────────────────
+        // Replay a prefix of the training text from rest with synaptic learning frozen.
         let test_steps = task.test_steps();
-        let mut c_diff_sum: f32 = 0.0;
-        let d_diff_sum: f32 = 0.0; // TODO: compute at disambiguation points
-        let mut correct_count: usize = 0;
-        let mut cvr_sum: f32 = 0.0;
         let test_count = test_steps.len();
+        let mut c_diff_sum = 0.0;
+        let mut cvr_sum = 0.0;
+        let mut replay = Vec::with_capacity(test_count);
+        generation::with_frozen_network(&mut network, &gpu_device, &kernels, |network| {
+            for step in &test_steps {
+                generation::inject(
+                    network, &gpu_device, &kernels, &encoder, &task.config, step.input_char,
+                )?;
 
-        // Collect predictions for epoch display
-        let mut test_predictions: Vec<(char, char, char, bool)> = Vec::new(); // (input, predicted, expected, correct)
+                // Decide before consulting the target. Abstentions stay in the denominator.
+                let traces = &network.synapses[1].post_trace;
+                let scores = encoder.predict_from_traces(traces.as_slice());
+                replay.push((step.target_char, generation::winner(&scores)));
 
-        for step in &test_steps {
-            // 1. Zero output traces for clean measurement
-            MeasurementState::zero_traces(&network.synapses[1].post_trace);
-
-            // 2. Encode base pattern (no noise) + inject + cascade
-            let input_indices = encoder
-                .encode_with_noise(step.input_char, 0.0)
-                .unwrap_or_default();
-            if input_indices.is_empty() {
-                continue;
-            }
-            for &amplitude in &step.signal_amplitudes {
-                let currents = vec![amplitude; input_indices.len()];
-                let injection = Injection {
-                    pop_idx: 0,
-                    neuron_indices: input_indices.clone(),
-                    currents,
-                };
-                network.inject_and_cascade(&gpu_device, &kernels, &[injection], max_waves)?;
-            }
-
-            // 3. Measure C_diff (NO reward during testing)
-            let c_diff = measurement.measure_char_differential(
-                &gpu_device,
-                &kernels,
-                &network.synapses[1].post_trace,
-                step.target_char,
-            )?;
-            c_diff_sum += c_diff;
-
-            // 4. CPU prediction for accuracy + CVR
-            let trace_data = network.synapses[1].post_trace.read();
-            let predictions = encoder.predict_from_traces(&trace_data);
-            let predicted_char = predictions.first().map(|&(ch, _)| ch).unwrap_or('?');
-            let correct = predicted_char == step.target_char;
-            if correct {
-                correct_count += 1;
-            }
-            test_predictions.push((step.input_char, predicted_char, step.target_char, correct));
-
-            if let Some(&(_ch, score)) = predictions.iter().find(|(ch, _)| *ch == step.target_char)
-            {
-                cvr_sum += score;
-            }
-
-            // 5. Cross-validation (--verify mode)
-            if let Some(ref mut vs) = verify_summary {
-                let gpu_c_diff = c_diff;
+                // C_diff and CVR both compare the target with all other characters.
+                let gpu_c_diff = measurement.measure_char_differential(
+                    &gpu_device, &kernels, traces, step.target_char,
+                )?;
                 let cpu_c_diff = measurement
-                    .cpu_char_differential(&trace_data, step.target_char)
-                    .unwrap_or(0.0);
-                let sign_agree = cross_validate(gpu_c_diff, cpu_c_diff);
-                vs.record(VerifyResult {
-                    char_tested: step.target_char,
-                    gpu_c_diff,
-                    cpu_c_diff,
-                    sign_agree,
-                });
+                    .cpu_char_differential(traces.as_slice(), step.target_char)
+                    .ok_or_else(|| brain_core::BrainError::InvalidConfig(
+                        format!("Missing replay target {:?}", step.target_char)
+                    ))?;
+                c_diff_sum += gpu_c_diff;
+                cvr_sum += cpu_c_diff;
+                if let Some(ref mut vs) = verify_summary {
+                    vs.record(VerifyResult {
+                        char_tested: step.target_char,
+                        gpu_c_diff,
+                        cpu_c_diff,
+                        sign_agree: cross_validate(gpu_c_diff, cpu_c_diff),
+                    });
+                }
             }
-        }
+            Ok(())
+        })?;
 
         // ── Epoch metrics ───────────────────────────────────────
+        let correct_count = replay.iter().filter(|&&(target, pred)| pred == Some(target)).count();
         let accuracy = if test_count > 0 {
             correct_count as f32 / test_count as f32
         } else {
@@ -1067,11 +1022,7 @@ pub(super) fn run() -> Result<(), Box<dyn std::error::Error>> {
             } else {
                 0.0
             },
-            avg_d_diff: if test_count > 0 {
-                d_diff_sum / test_count as f32
-            } else {
-                0.0
-            },
+            avg_d_diff: 0.0, // Disambiguation points are not scored by this protocol.
             accuracy,
             train_spikes: total_spikes,
             train_waves: total_waves,
@@ -1085,27 +1036,29 @@ pub(super) fn run() -> Result<(), Box<dyn std::error::Error>> {
         };
 
         // Update tracking for next epoch's adaptive decisions
-        prev_accuracy = accuracy;
         if c_diff_history.len() >= 10 {
             c_diff_history.remove(0);
         }
         c_diff_history.push(metrics.avg_c_diff);
 
-        // Adaptive chemical profile drift + multiplier adaptation (free mode only)
+        // History still ends at the previous epoch. Use the same change for
+        // chemical drift and its display before recording the new metrics.
+        let c_diff_delta = task
+            .history
+            .last()
+            .filter(|previous| previous.test_count > 0 && metrics.test_count > 0)
+            .map_or(0.0, |previous| metrics.avg_c_diff - previous.avg_c_diff);
         if args.free {
-            if let Some(prev_cd) = prev_epoch_c_diff {
-                let c_diff_delta = metrics.avg_c_diff - prev_cd;
-                drift_chemical_profiles(&mut profiles, c_diff_delta);
-            }
-            prev_epoch_c_diff = Some(metrics.avg_c_diff);
+            drift_chemical_profiles(&mut profiles, c_diff_delta);
 
-            // Adapt NE multiplier: correlate NE level with accuracy change
-            let accuracy_delta = accuracy - prev_accuracy;
-            network.ne_multiplier = adapt_ne_multiplier(
+            let (ne_multiplier, gamma_freq) = adaptive::accuracy_feedback(
+                &task.history,
+                &metrics,
                 network.ne_multiplier,
                 last_chemicals.norepinephrine,
-                accuracy_delta,
+                network.gamma_freq,
             );
+            network.ne_multiplier = ne_multiplier;
 
             // Track satisfaction (serotonin > 0) for serotonin multiplier adaptation
             if satisfaction_history.len() >= 20 {
@@ -1162,12 +1115,7 @@ pub(super) fn run() -> Result<(), Box<dyn std::error::Error>> {
                     5.0
                 };
                 network.theta_freq = adapt_theta_freq(context_len, avg_waves, network.dt);
-
-                // Track gamma-accuracy correlation for adaptive gamma
-                let accuracy_delta = accuracy - prev_accuracy;
-                let gamma_contribution = if network.gamma_freq > 30.0 { 1.0 } else { -1.0 };
-                let correlation_signal = accuracy_delta * gamma_contribution;
-                network.gamma_freq = adapt_gamma_freq(40.0, correlation_signal);
+                network.gamma_freq = gamma_freq;
             }
 
             // Adaptive gap junction rates (Session P: param #32)
@@ -1213,11 +1161,7 @@ pub(super) fn run() -> Result<(), Box<dyn std::error::Error>> {
         });
 
         // ── Epoch insight: predictions + generation ─────────────
-        // Build Want/Got strings from test predictions
-        let sample_len = test_predictions.len().min(40);
-        let sample = &test_predictions[..sample_len];
-        let expected_str: String = sample.iter().map(|&(_, _, exp, _)| exp).collect();
-        let predicted_str: String = sample.iter().map(|&(_, pred, _, _)| pred).collect();
+        let (expected_str, predicted_str) = replay_sample(&replay);
 
         // Quick generation after each epoch
         // Seed: --gen-seed N chars or default 20% of text length (min 3)
@@ -1318,13 +1262,7 @@ pub(super) fn run() -> Result<(), Box<dyn std::error::Error>> {
             norepinephrine: last_chemicals.norepinephrine,
             acetylcholine: last_chemicals.acetylcholine,
             serotonin: last_chemicals.serotonin,
-            teach_strength: if args.free {
-                let teaching_floor = (1.0 / vocab_size as f32).max(0.01);
-                let error = (1.0 - prev_accuracy).clamp(teaching_floor, 1.0);
-                250.0 * error
-            } else {
-                250.0
-            },
+            teach_strength,
             teach_max: 250.0,
             td_expected_reward: network.td_state.as_ref().map(|td| td.expected_reward),
         });
@@ -1336,13 +1274,7 @@ pub(super) fn run() -> Result<(), Box<dyn std::error::Error>> {
             let breakpoint = if cd_std > 0.0 { cd_std / 3.0 } else { 0.01 };
 
             // Compute the current drift rate for display (Session M: param #11)
-            let current_drift_rate = if let Some(prev_cd) = prev_epoch_c_diff {
-                scaled_drift_rate(metrics.avg_c_diff - prev_cd)
-            } else {
-                0.0
-            };
-
-            let (truly_derived, partially_derived, total_adaptive) = count_network_derived(&args);
+            let current_drift_rate = scaled_drift_rate(c_diff_delta);
             Some(AutonomyDisplay {
                 prune_source: adaptive_plast_thresh
                     .map(|_| "sigmoid".to_string())
@@ -1375,9 +1307,6 @@ pub(super) fn run() -> Result<(), Box<dyn std::error::Error>> {
                     .map(|v| format!("{:.4}←std*0.1", v))
                     .unwrap_or_else(|| "0.01 fixed".to_string()),
                 breakpoint_source: format!("std/3={:.4}", breakpoint),
-                network_derived_count: truly_derived,
-                partially_derived_count: partially_derived,
-                total_params: total_adaptive,
             })
         } else {
             None
@@ -1495,9 +1424,6 @@ pub(super) fn run() -> Result<(), Box<dyn std::error::Error>> {
         } else {
             None
         },
-        truly_derived: derived_count,
-        partially_derived: partially_derived_count,
-        total_adaptive: total_params,
         free_mode: args.free,
     };
     streaming.print_summary(&summary_data);
@@ -1531,6 +1457,24 @@ pub(super) fn run() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+fn training_response(
+    spikes_before: u64,
+    spikes_after: u64,
+    measure: impl FnOnce() -> brain_core::Result<f32>,
+) -> brain_core::Result<Option<f32>> {
+    (spikes_after > spikes_before).then(measure).transpose()
+}
+
+fn replay_sample(replay: &[(char, Option<char>)]) -> (String, String) {
+    let sample = &replay[..replay.len().min(40)];
+    let want: String = sample.iter().map(|&(target, _)| target).collect();
+    // The preview also counts exact matches. Reserve an unused display symbol
+    // so an abstention can never match a literal '?' or any other target.
+    let blank = ('∅'..='⋿').find(|&ch| !want.contains(ch)).expect("at most 40 targets");
+    let got = sample.iter().map(|&(_, pred)| pred.unwrap_or(blank)).collect();
+    (want, got)
+}
+
 // ────────────────────────────────────────────────────────────────
 // Tests
 // ────────────────────────────────────────────────────────────────
@@ -1539,6 +1483,22 @@ pub(super) fn run() -> Result<(), Box<dyn std::error::Error>> {
 mod tests {
     use super::*;
     use brain_viz::{DisplayMode, GenerationResult, print_generation, print_verify_summary};
+
+    #[test]
+    fn silent_training_skips_reward_but_active_responses_keep_graded_differentials() {
+        let silent = training_response(20, 20, || panic!("stale teacher traces")).unwrap();
+        assert_eq!(silent, None);
+        for diff in [-0.5, 0.0, 0.5] {
+            assert_eq!(training_response(20, 21, || Ok(diff)).unwrap(), Some(diff));
+        }
+    }
+
+    #[test]
+    fn replay_abstentions_cannot_match_literal_punctuation_in_the_preview() {
+        let (want, got) = replay_sample(&[('?', None), ('∅', None), ('?', Some('?'))]);
+        assert_eq!(got.chars().count(), 3);
+        assert_eq!(want.chars().zip(got.chars()).filter(|(x, y)| x == y).count(), 1);
+    }
 
     /// Helper: parse a command-line string into LabArgs via clap.
     fn parse(cmd: &str) -> LabArgs {
@@ -2065,9 +2025,6 @@ mod tests {
             dist_cost_source: "p95→0.5".to_string(),
             wt_var_source: "0.01←std*0.1".to_string(),
             breakpoint_source: "std/3=0.003".to_string(),
-            network_derived_count: 23,
-            partially_derived_count: 2,
-            total_params: 25,
         });
     }
 
@@ -2087,9 +2044,6 @@ mod tests {
             dist_cost_source: "3.0/max".to_string(),
             wt_var_source: "0.01 fixed".to_string(),
             breakpoint_source: "fixed 0.01".to_string(),
-            network_derived_count: 0,
-            partially_derived_count: 0,
-            total_params: 0,
         });
     }
 
@@ -2311,68 +2265,23 @@ mod tests {
     // ── Session E: Teaching + Performance Plasticity ──
 
     #[test]
-    fn teaching_current_drops_with_accuracy() {
-        // In free mode, teach_strength = 250 * (1 - accuracy).clamp(floor, 1.0)
-        // where floor = (1.0 / vocab_size).max(0.01)
-        let vocab_size = 10;
-        let teaching_floor = (1.0 / vocab_size as f32).max(0.01);
-
-        // At 0% accuracy: error=1.0 → 250.0
-        let error_0 = (1.0_f32 - 0.0).clamp(teaching_floor, 1.0);
-        assert!((250.0 * error_0 - 250.0).abs() < f32::EPSILON);
-
-        // At 50% accuracy: error=0.5 → 125.0
-        let error_50 = (1.0 - 0.5_f32).clamp(teaching_floor, 1.0);
-        assert!((250.0 * error_50 - 125.0).abs() < f32::EPSILON);
-
-        // At 90% accuracy: error=0.1 → 25.0 (at floor for vocab=10)
-        let error_90 = (1.0 - 0.9_f32).clamp(teaching_floor, 1.0);
-        assert!((250.0 * error_90 - 25.0).abs() < 0.01);
+    fn teaching_current_uses_last_completed_replay_only_in_free_mode() {
+        let mut history = Vec::new();
+        assert_eq!(adaptive::teaching_strength(true, &history, 10), 250.0);
+        for (accuracy, expected) in [(0.0, 250.0), (0.5, 125.0), (1.0, 25.0)] {
+            history.push(EpochMetrics { accuracy, test_count: 10, ..Default::default() });
+            assert_eq!(adaptive::teaching_strength(true, &history, 10), expected);
+            assert_eq!(adaptive::teaching_strength(false, &history, 10), 250.0);
+        }
     }
 
     #[test]
-    fn teaching_floor_scales_with_vocab() {
-        // Floor is 1/vocab_size: larger vocabs get smaller minimum teaching
-        let floor_10 = (1.0 / 10.0_f32).max(0.01);   // 0.1
-        let floor_26 = (1.0 / 26.0_f32).max(0.01);   // ~0.0385
-        let floor_3 = (1.0 / 3.0_f32).max(0.01);     // ~0.333
-
-        // Smaller vocab = higher floor (easier task, less residual teaching)
-        assert!(floor_3 > floor_10);
-        assert!(floor_10 > floor_26);
-
-        // At 100% accuracy, error clamped to floor → minimum teaching
-        let min_teach_3 = 250.0 * floor_3;    // ~83.3
-        let min_teach_10 = 250.0 * floor_10;  // 25.0
-        let min_teach_26 = 250.0 * floor_26;  // ~9.6
-
-        assert!((min_teach_10 - 25.0).abs() < f32::EPSILON);
-        assert!(min_teach_3 > min_teach_10);
-        assert!(min_teach_26 < min_teach_10);
-        assert!(min_teach_26 > 0.0);
-    }
-
-    #[test]
-    fn teaching_floor_has_absolute_minimum() {
-        // Even with huge vocab, floor never goes below 0.01
-        let floor_1000 = (1.0 / 1000.0_f32).max(0.01);
-        assert!((floor_1000 - 0.01).abs() < f32::EPSILON);
-        assert!((250.0 * floor_1000 - 2.5).abs() < f32::EPSILON);
-    }
-
-    #[test]
-    fn teaching_current_nonfree_always_250() {
-        // Non-free mode always uses 250.0 regardless of accuracy
-        let args = parse("brain-lab");
-        assert!(!args.free);
-        let vocab_size = 22;
-        let teaching_floor = (1.0 / vocab_size as f32).max(0.01);
-        let teach_strength = if args.free {
-            250.0 * (1.0 - 0.5_f32).clamp(teaching_floor, 1.0)
-        } else {
-            250.0
-        };
-        assert!((teach_strength - 250.0).abs() < f32::EPSILON);
+    fn teaching_floor_scales_with_vocab_to_one_percent() {
+        let history = [EpochMetrics { accuracy: 1.0, test_count: 10, ..Default::default() }];
+        let strength = |size| adaptive::teaching_strength(true, &history, size);
+        assert!(strength(3) > strength(10));
+        assert!(strength(10) > strength(26));
+        assert_eq!(strength(1000), 2.5);
     }
 
     // Prune percentile and growth weight tests are in adaptive.rs
@@ -2609,9 +2518,6 @@ mod tests {
             dist_cost_source: "p95=3.2→0.94".to_string(),
             wt_var_source: "0.012←std*0.1".to_string(),
             breakpoint_source: "std/3=0.003".to_string(),
-            network_derived_count: 27,
-            partially_derived_count: 2,
-            total_params: 29,
         });
     }
 
@@ -2640,50 +2546,6 @@ mod tests {
         assert_eq!(npt, 100, "Non-free mode should use npt=100");
     }
 
-    // ── Dynamic Derived Count ──
-
-    #[test]
-    fn count_derived_non_free_returns_zero() {
-        let args = parse("brain-lab");
-        let (truly, partially, total) = count_network_derived(&args);
-        assert_eq!(truly, 0);
-        assert_eq!(partially, 0);
-        assert_eq!(total, 0);
-    }
-
-    #[test]
-    fn count_derived_free_v1_returns_base() {
-        // Free mode without v2: 30 truly + 1 partially = 31
-        // 7 base + 3 L + 5 M + 2 N + 6 O + 7 Q (6 new + 1 promotion)
-        let args = parse("brain-lab --free");
-        let (truly, partially, total) = count_network_derived(&args);
-        assert_eq!(truly, 30, "30 truly derived in free mode");
-        assert_eq!(partially, 1, "1 partially derived (growth weight)");
-        assert_eq!(total, 31);
-    }
-
-    #[test]
-    fn count_derived_free_v2_full() {
-        // Free + v2 (all on): 40 truly + 1 partially = 41
-        // 30 base + 4 TD + 3 STP + 2 osc + 1 GJ
-        let args = parse("brain-lab --free --v2");
-        let (truly, partially, total) = count_network_derived(&args);
-        assert_eq!(truly, 40, "40 truly derived (30 base + 4 TD + 3 STP + 2 osc + 1 GJ)");
-        assert_eq!(partially, 1, "1 partially derived");
-        assert_eq!(total, 41);
-    }
-
-    #[test]
-    fn count_derived_free_v2_no_td() {
-        // Free + v2 but no TD: 36 truly + 1 partially = 37
-        // 30 base + 3 STP + 2 osc + 1 GJ
-        let args = parse("brain-lab --free --v2 --no-td");
-        let (truly, partially, total) = count_network_derived(&args);
-        assert_eq!(truly, 36, "36 truly derived (30 + 3 STP + 2 osc + 1 GJ)");
-        assert_eq!(partially, 1, "No TD → no TD params, but STP/osc/GJ still count");
-        assert_eq!(total, 37);
-    }
-
     // ── Want/Got Alignment ──
 
     #[test]
@@ -2707,63 +2569,6 @@ mod tests {
         let predicted_str: String = sample.iter().map(|&(_, pred, _, _)| pred).collect();
         assert_eq!(expected_str.len(), predicted_str.len(),
             "Want and Got strings must be same length");
-    }
-
-    // ── AutonomyDisplay Format ──
-
-    #[test]
-    fn autonomy_display_shows_derived_slash_total() {
-        let info = AutonomyDisplay {
-            prune_source: "sigmoid".to_string(),
-            grow_source: "median".to_string(),
-            death_source: "p25".to_string(),
-            birth_source: "mean".to_string(),
-            wire_source: "0.50".to_string(),
-            ne_mult_source: "2.00←NE/acc".to_string(),
-            serotonin_mult_source: "0.70←sat/0".to_string(),
-            profile_source: "neutral+drift".to_string(),
-            prune_pct_source: "sigmoid(0.05)".to_string(),
-            drift_rate_source: "0.01←|Δ|".to_string(),
-            dist_cost_source: "p95→0.5".to_string(),
-            wt_var_source: "0.01←std*0.1".to_string(),
-            breakpoint_source: "std/3=0.002".to_string(),
-            network_derived_count: 23,
-            partially_derived_count: 2,
-            total_params: 25,
-        };
-        assert_eq!(info.network_derived_count, 23);
-        assert_eq!(info.partially_derived_count, 2);
-        assert_eq!(info.total_params, 25);
-        ExperimentDisplay::print_autonomy_line(&info);
-    }
-
-    #[test]
-    fn autonomy_display_matches_count_function() {
-        // Derived count from args should be consistent with honest counting
-        let args = parse("brain-lab --free --v2");
-        let (truly, partially, total) = count_network_derived(&args);
-        let info = AutonomyDisplay {
-            prune_source: "sigmoid".to_string(),
-            grow_source: "median".to_string(),
-            death_source: "p25".to_string(),
-            birth_source: "mean".to_string(),
-            wire_source: "0.50".to_string(),
-            ne_mult_source: "2.00←NE/acc".to_string(),
-            serotonin_mult_source: "0.70←sat/0".to_string(),
-            profile_source: "neutral+drift".to_string(),
-            prune_pct_source: "sigmoid(0.05)".to_string(),
-            drift_rate_source: "0.01←|Δ|".to_string(),
-            dist_cost_source: "p95→0.5".to_string(),
-            wt_var_source: "0.01←std*0.1".to_string(),
-            breakpoint_source: "std/3=0.002".to_string(),
-            network_derived_count: truly,
-            partially_derived_count: partially,
-            total_params: total,
-        };
-        assert_eq!(info.network_derived_count, 40, "40 truly derived (30 base + 4 TD + 3 STP + 2 osc + 1 GJ)");
-        assert_eq!(info.partially_derived_count, 1, "1 partially derived");
-        assert_eq!(info.total_params, 41, "40 + 1 = 41 total");
-        ExperimentDisplay::print_autonomy_line(&info);
     }
 
     // ── Chemistry Display with TD Expected Reward ──
@@ -2964,9 +2769,6 @@ mod tests {
                 dist_cost_source: "p95=3.2→0.94".to_string(),
                 wt_var_source: "0.012←std*0.1".to_string(),
                 breakpoint_source: "std/3=0.003".to_string(),
-                network_derived_count: 27,
-                partially_derived_count: 2,
-                total_params: 29,
             }),
         };
         streaming.print_epoch(&data);
@@ -3018,9 +2820,6 @@ mod tests {
             neuro_interval: 1,
             neuro_capacity: 60_000,
             io_scale: true,
-            derived_count: 7,
-            partially_derived_count: 6,
-            total_params: 13,
             display_mode: "live".to_string(),
             verify: false,
             gen: None,
@@ -3365,39 +3164,6 @@ mod tests {
         assert_eq!(parsed["epoch"], 1);
     }
 
-    // ── ALL 38 parameters verified as freed in free mode ──
-
-    #[test]
-    fn free_v2_all_on_has_40_truly_derived() {
-        let mut args = parse("brain-lab --free --v2");
-        apply_freedom(&mut args);
-        let (truly, partially, total) = adaptive::count_network_derived(&args);
-        // Free + v2 all-on: 30 base + 4 TD + 3 STP + 2 osc + 1 GJ = 40 truly
-        assert_eq!(truly, 40, "Expected 40 truly-derived, got {truly}");
-        assert_eq!(partially, 1, "Expected 1 partially-derived, got {partially}");
-        assert_eq!(total, 41, "Expected 41 total, got {total}");
-    }
-
-    #[test]
-    fn free_v1_has_30_truly_derived() {
-        let args = parse("brain-lab --free");
-        let (truly, partially, total) = adaptive::count_network_derived(&args);
-        // Free v1: 30 truly, 1 partial
-        assert_eq!(truly, 30);
-        assert_eq!(partially, 1);
-        assert_eq!(total, 31);
-    }
-
-    #[test]
-    fn free_v2_no_td_has_36_truly_derived() {
-        let mut args = parse("brain-lab --free --v2 --no-td");
-        apply_freedom(&mut args);
-        let (truly, _partially, total) = adaptive::count_network_derived(&args);
-        // 40 - 4 TD = 36 truly
-        assert_eq!(truly, 36);
-        assert_eq!(total, 37);
-    }
-
     #[test]
     fn freed_prune_percentile_is_continuous() {
         // Continuous sigmoid, NOT 3-tier
@@ -3427,15 +3193,6 @@ mod tests {
     }
 
     // ── Non-free mode uses hardcoded defaults ──
-
-    #[test]
-    fn non_free_mode_has_zero_derived() {
-        let args = parse("brain-lab");
-        let (truly, partially, total) = adaptive::count_network_derived(&args);
-        assert_eq!(truly, 0);
-        assert_eq!(partially, 0);
-        assert_eq!(total, 0);
-    }
 
     #[test]
     fn non_free_mode_preserves_default_values() {

@@ -393,19 +393,20 @@ impl TextConfig {
 // Epoch Metrics
 // ────────────────────────────────────────────────────────────────
 
-/// Metrics collected during one epoch's test phase.
+/// Metrics collected while replaying a prefix of the training text.
 ///
-/// All measurements come from the SEPARATE test phase with
-/// zeroed traces and no reward applied.
+/// The replay starts from rest with learning frozen. It measures in-sample
+/// performance and cannot establish generalization to unseen text.
 #[derive(Debug, Clone, Default)]
 pub struct EpochMetrics {
-    /// Average C_diff across all test characters.
-    /// Positive = network anticipates correct next character.
+    /// Mean target trace minus the mean of other characters' traces.
+    /// A positive differential does not require the target to rank first.
     pub avg_c_diff: f32,
     /// Average D_diff at disambiguation points (e.g., "th" → 'e' or 'a').
     /// Only meaningful for texts with disambiguation (l1-l5).
     pub avg_d_diff: f32,
-    /// Fraction of correct top-1 predictions (0.0 to 1.0).
+    /// Fraction of replay targets that were the unique positive winner.
+    /// Silence and ties count as misses.
     pub accuracy: f32,
     /// Total spikes during training phase.
     pub train_spikes: u64,
@@ -420,7 +421,8 @@ pub struct EpochMetrics {
 }
 
 impl EpochMetrics {
-    /// Is the network showing positive learning signal?
+    /// Historical name for a positive mean differential. This comparison
+    /// alone does not measure a gain over an untrained network.
     pub fn is_learning(&self) -> bool {
         self.avg_c_diff > 0.0
     }
@@ -440,7 +442,7 @@ impl std::fmt::Display for EpochMetrics {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         write!(
             f,
-            "C_diff={:.4} D_diff={:.4} acc={:.1}% cvr={:.4} spikes={} waves={}",
+            "Training replay C_diff={:.4} D_diff={:.4} acc={:.1}% cvr={:.4} spikes={} waves={}",
             self.avg_c_diff,
             self.avg_d_diff,
             self.accuracy * 100.0,
@@ -629,7 +631,7 @@ impl TextPredictionTask {
             .collect()
     }
 
-    /// Generate test steps (SEPARATE phase — no noise, no reward).
+    /// Replay up to 300 characters from the training prefix without noise or reward.
     ///
     /// Uses base patterns only (no noise). The GPU execution layer should:
     /// 1. Zero ALL traces before starting test
@@ -940,7 +942,7 @@ mod tests {
     // ── EpochMetrics Tests ──
 
     #[test]
-    fn epoch_metrics_display_and_learning() {
+    fn epoch_metrics_identify_training_replay() {
         let metrics = EpochMetrics {
             avg_c_diff: 0.05,
             avg_d_diff: 0.02,
@@ -954,12 +956,13 @@ mod tests {
 
         assert!(metrics.is_learning());
         let display = format!("{metrics}");
+        assert!(display.contains("Training replay"));
         assert!(display.contains("C_diff="));
         assert!(display.contains("acc=75.0%"));
     }
 
     #[test]
-    fn epoch_metrics_negative_c_diff_means_not_learning() {
+    fn epoch_metrics_negative_c_diff() {
         let metrics = EpochMetrics {
             avg_c_diff: -0.05,
             ..Default::default()

@@ -257,7 +257,7 @@ pub fn accuracy_bar(accuracy: f32, width: usize) -> String {
 ///
 /// Returns a pair of strings: (want_line, got_line)
 pub fn aligned_comparison(want: &str, got: &str, width: usize) -> (String, String) {
-    let max_len = want.len().max(got.len());
+    let max_len = want.chars().count().max(got.chars().count());
     let display_len = max_len.min(width);
 
     let want_padded: String = want.chars().chain(std::iter::repeat(' ')).take(display_len).collect();

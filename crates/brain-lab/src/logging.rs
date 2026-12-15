@@ -148,9 +148,6 @@ pub struct ChemistryRecord {
 
 #[derive(Debug, Serialize)]
 pub struct AutonomyRecord {
-    pub network_derived_count: usize,
-    pub partially_derived_count: usize,
-    pub total_params: usize,
     pub prune_source: String,
     pub grow_source: String,
     pub death_source: String,
@@ -337,9 +334,6 @@ impl EpochRecord {
                 td_expected_reward: c.td_expected_reward,
             }),
             autonomy: data.autonomy.as_ref().map(|a| AutonomyRecord {
-                network_derived_count: a.network_derived_count,
-                partially_derived_count: a.partially_derived_count,
-                total_params: a.total_params,
                 prune_source: a.prune_source.clone(),
                 grow_source: a.grow_source.clone(),
                 death_source: a.death_source.clone(),
@@ -835,9 +829,6 @@ mod tests {
                 td_expected_reward: Some(0.05),
             }),
             autonomy: Some(AutonomyRecord {
-                network_derived_count: 27,
-                partially_derived_count: 2,
-                total_params: 29,
                 prune_source: "sigmoid".to_string(),
                 grow_source: "med*urg".to_string(),
                 death_source: "p25".to_string(),
@@ -869,7 +860,11 @@ mod tests {
         assert!(val.get("plasticity").is_some());
         assert!(val.get("neurogenesis").is_some());
         assert!(val.get("chemistry").is_some());
-        assert!(val.get("autonomy").is_some());
+        let sources = val["autonomy"].as_object().unwrap();
+        assert_eq!(sources["ne_mult_source"], "2.05←NE/acc");
+        for field in ["network_derived_count", "partially_derived_count", "total_params"] {
+            assert!(!sources.contains_key(field));
+        }
         assert!(val.get("predictions").is_some());
         assert_eq!(val["predictions"]["accuracy"], 1.0);
     }
@@ -1067,9 +1062,6 @@ mod tests {
                 dist_cost_source: "p95→0.5".into(),
                 wt_var_source: "0.01←std*0.1".into(),
                 breakpoint_source: "std/3=0.002".into(),
-                network_derived_count: 27,
-                partially_derived_count: 2,
-                total_params: 29,
             }),
         };
 
@@ -1099,7 +1091,6 @@ mod tests {
 
         // Autonomy mapped
         let a = record.autonomy.unwrap();
-        assert_eq!(a.network_derived_count, 27);
         assert_eq!(a.prune_source, "sigmoid");
         assert_eq!(a.ne_mult_source, "2.00←NE/acc");
         assert_eq!(a.serotonin_mult_source, "0.70←sat/0");

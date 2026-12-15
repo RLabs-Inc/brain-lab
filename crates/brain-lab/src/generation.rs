@@ -39,33 +39,8 @@ pub fn generate(
     validate_prompt(encoder, prompt)?;
 
     with_frozen_network(network, device, kernels, |network| {
-        let inject = |network: &mut GpuNetwork, ch: char| -> Result<()> {
-            let indices = encoder
-                .get_base(ch)
-                .ok_or_else(|| BrainError::InvalidConfig(format!("Missing encoding for {ch:?}")))?;
-            MeasurementState::zero_traces(&network.synapses[1].post_trace);
-            let mut input = Injection {
-                pop_idx: 0,
-                neuron_indices: indices.clone(),
-                currents: vec![0.0; indices.len()],
-            };
-            for &amplitude in &config.signal.pattern {
-                // inject_and_cascade skips the first current reset.
-                for population in &network.populations {
-                    population.i_ext.fill(0.0);
-                }
-                input.currents.fill(amplitude);
-                network.inject_and_cascade(
-                    device,
-                    kernels,
-                    std::slice::from_ref(&input),
-                    config.max_waves,
-                )?;
-            }
-            Ok(())
-        };
         for ch in prompt.chars() {
-            inject(network, ch)?;
+            inject(network, device, kernels, encoder, config, ch)?;
         }
         let mut generated = Vec::new();
         for index in 0..limit {
@@ -75,7 +50,7 @@ pub fn generate(
                 break;
             };
             if index + 1 < limit {
-                inject(network, prediction.chosen)?;
+                inject(network, device, kernels, encoder, config, prediction.chosen)?;
             }
             generated.push(prediction);
         }
@@ -83,7 +58,42 @@ pub fn generate(
     })
 }
 
-fn with_frozen_network<T>(
+/// Deliver the same clean input for training replay and autoregressive generation.
+pub(super) fn inject(
+    network: &mut GpuNetwork,
+    device: &GpuDevice,
+    kernels: &KernelRegistry,
+    encoder: &TokenEncoder,
+    config: &TextConfig,
+    ch: char,
+) -> Result<()> {
+    let indices = encoder
+        .get_base(ch)
+        .filter(|indices| !indices.is_empty())
+        .ok_or_else(|| BrainError::InvalidConfig(format!("Missing encoding for {ch:?}")))?;
+    MeasurementState::zero_traces(&network.synapses[1].post_trace);
+    let mut input = Injection {
+        pop_idx: 0,
+        neuron_indices: indices.clone(),
+        currents: vec![0.0; indices.len()],
+    };
+    for &amplitude in &config.signal.pattern {
+        // inject_and_cascade skips the first current reset.
+        for population in &network.populations {
+            population.i_ext.fill(0.0);
+        }
+        input.currents.fill(amplitude);
+        network.inject_and_cascade(
+            device,
+            kernels,
+            std::slice::from_ref(&input),
+            config.max_waves,
+        )?;
+    }
+    Ok(())
+}
+
+pub(super) fn with_frozen_network<T>(
     network: &mut GpuNetwork,
     device: &GpuDevice,
     kernels: &KernelRegistry,
@@ -133,14 +143,21 @@ fn with_frozen_network<T>(
     result
 }
 
+/// A ranking alone does not establish that the network produced a response.
+/// TokenEncoder's score order on ties depends on its internal hash map.
+pub(super) fn winner(scores: &[(char, f32)]) -> Option<char> {
+    let (&(ch, best), rest) = scores.split_first()?;
+    (best.is_finite()
+        && best > 0.0
+        && rest
+            .iter()
+            .all(|&(_, score)| score.is_finite() && score < best))
+    .then_some(ch)
+}
+
 fn choose(mut scores: Vec<(char, f32)>) -> Option<CharPrediction> {
-    let &(chosen, confidence) = scores.first()?;
-    if !confidence.is_finite()
-        || confidence <= 0.0
-        || scores.get(1).is_some_and(|&(_, s)| s == confidence)
-    {
-        return None;
-    }
+    let chosen = winner(&scores)?;
+    let confidence = scores[0].1;
     scores.truncate(3);
     Some(CharPrediction {
         chosen,
@@ -171,6 +188,24 @@ mod tests {
         assert!(choose(vec![(' ', 0.0)]).is_none());
         assert!(choose(vec![('a', 1.0), ('b', 1.0)]).is_none());
         assert_eq!(choose(vec![('a', 1.0), ('b', 0.25)]).unwrap().chosen, 'a');
+    }
+
+    #[test]
+    fn replay_never_scores_silence_a_tie_or_invalid_traces_as_a_character() {
+        let encoder = TokenEncoder::new("?ab", 3, TokenEncoding::Contiguous, 0);
+        for traces in [
+            [0.0; 3],
+            [1.0, 1.0, 0.0],
+            [1.0, 0.0, f32::NAN],
+            [f32::INFINITY, 0.0, 1.0],
+        ] {
+            let scores = encoder.predict_from_traces(&traces);
+            assert_eq!(winner(&scores), None);
+            assert!(choose(scores).is_none());
+        }
+        let scores = encoder.predict_from_traces(&[1.0, 0.0, 0.0]);
+        assert_eq!(winner(&scores), Some('?'));
+        assert_eq!(choose(scores).unwrap().chosen, '?');
     }
 
     #[test]
@@ -207,6 +242,22 @@ mod tests {
         net.populations[2].v.fill(40.0);
 
         let config = TextConfig::default();
+        // Replay must start from rest, then retain context within the sequence.
+        with_frozen_network(&mut net, &device, &kernels, |network| {
+            assert_eq!(network.learning_rule, LearningRuleType::None);
+            for (ch, expected) in [('x', None), ('a', Some('x'))] {
+                inject(network, &device, &kernels, &encoder, &config, ch)?;
+                let scores = encoder.predict_from_traces(network.synapses[1].post_trace.as_slice());
+                assert_eq!(winner(&scores), expected);
+            }
+            Ok(())
+        })?;
+        for group in &net.synapses {
+            assert_eq!(group.weights.read(), vec![0.5; 3]);
+        }
+        assert_eq!(net.synapses[0].eligibility.read(), vec![0.25; 3]);
+        assert_eq!(net.learning_rule, LearningRuleType::RewardSTDP);
+
         for (prompt, expected) in [("xa", 'x'), ("ya", 'y'), ("xa", 'x')] {
             let sample = generate(&mut net, &device, &kernels, &encoder, &config, prompt, 1)?;
             assert_eq!(sample.len(), 1);

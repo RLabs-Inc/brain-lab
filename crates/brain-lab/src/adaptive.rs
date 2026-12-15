@@ -1,12 +1,10 @@
 //! Adaptive parameter computation for free mode.
 //!
-//! In free mode, every threshold is derived from the network's current state.
-//! These functions compute plasticity, neurogenesis, and weight statistics
-//! from live network data each epoch.
+//! Free mode uses configured heuristics to adjust parameters from network
+//! statistics and measured epoch results.
 
 use brain_core::{ChemicalProfile, NeurogenesisParams, PlasticityParams};
-
-use crate::LabArgs;
+use brain_tasks::EpochMetrics;
 
 // ────────────────────────────────────────────────────────────────
 // Weight Statistics
@@ -119,7 +117,7 @@ pub fn continuous_prune_percentile(c_diff: f32, c_diff_std: f32) -> f32 {
 
 /// Compute plasticity parameters from the network's own weight distribution.
 ///
-/// In free mode, every threshold is derived from the network's current state:
+/// Free mode uses the following heuristics.
 /// - Prune percentile = continuous sigmoid of C_diff (Session M: param #10)
 /// - Prune threshold = that percentile of active weights
 /// - Growth initial weight = median × urgency factor (sparser network → stronger new weights)
@@ -177,9 +175,9 @@ pub fn compute_adaptive_plasticity(
 
 /// Compute neurogenesis parameters from the network's own activity and connectivity.
 ///
-/// In free mode, everything is network-derived:
+/// Free mode uses the following heuristics.
 /// - Birth threshold = mean regional activity (births where activity is above average)
-/// - Max births/deaths = uncapped (pressure magnitude self-limits)
+/// - Births and deaths are bounded by available capacity and population
 /// - Connections per newborn = mean connections per alive neuron
 /// - Newborn weight = median active weight (same as structural plasticity)
 /// - Outgoing ratio = mean(pre_trace) / (mean(pre_trace) + mean(post_trace))
@@ -397,15 +395,53 @@ pub fn adaptive_weight_variance(weight_stats: &WeightStats) -> f32 {
 // Adaptive Chemical Multipliers
 // ────────────────────────────────────────────────────────────────
 
-/// Adapt the norepinephrine multiplier based on NE-accuracy correlation.
+/// Empty test phases carry a placeholder zero. A measured zero is valid.
+fn measured_accuracy(metrics: &EpochMetrics) -> Option<f32> {
+    (metrics.test_count > 0).then_some(metrics.accuracy)
+}
+
+/// Start with full strength. Free mode scales subsequent teaching by replay
+/// error with a floor of chance performance or one percent, whichever is higher.
+pub(crate) fn teaching_strength(free: bool, history: &[EpochMetrics], vocab_size: usize) -> f32 {
+    let Some(previous) = history.last().and_then(measured_accuracy) else {
+        return 250.0;
+    };
+    if !free {
+        return 250.0;
+    }
+    let floor = (1.0 / vocab_size.max(1) as f32).max(0.01);
+    250.0 * (1.0 - previous).clamp(floor, 1.0)
+}
+
+/// Compare this test with the last completed test before appending to history.
+/// Both heuristics use the same change. Leave both settings alone until two
+/// consecutive epochs have measurements.
+pub(crate) fn accuracy_feedback(
+    history: &[EpochMetrics],
+    current: &EpochMetrics,
+    ne_multiplier: f32,
+    ne_level: f32,
+    gamma_freq: f32,
+) -> (f32, f32) {
+    let previous = history.last().and_then(measured_accuracy);
+    let (Some(previous), Some(current)) = (previous, measured_accuracy(current)) else {
+        return (ne_multiplier, gamma_freq);
+    };
+    let delta = current - previous;
+    let gamma_signal = if gamma_freq > 30.0 { delta } else { -delta };
+    (
+        adapt_ne_multiplier(ne_multiplier, ne_level, delta),
+        adapt_gamma_freq(40.0, gamma_signal),
+    )
+}
+
+/// Adapt the norepinephrine multiplier from the accuracy change at high NE.
 ///
 /// The NE multiplier controls how much norepinephrine amplifies learning
 /// in the modulation formula: `(1 + ne * ne_multiplier)`.
 ///
-/// When high NE correlates with accuracy improvement (positive `accuracy_delta`),
-/// increase the multiplier — NE is helping. When NE is high but accuracy drops,
-/// decrease — NE is hurting. Asymmetric rates: increase +0.05, decrease -0.02
-/// (bias toward keeping amplification, since NE novelty signals are valuable).
+/// When NE exceeds the noise floor, an accuracy increase adds 0.05 to the
+/// multiplier and a decrease subtracts 0.02.
 ///
 /// Clamped to [0.5, 5.0]: below 0.5 NE has almost no effect; above 5.0
 /// a single NE=1.0 event gives 6x amplification which destabilizes.
@@ -416,9 +452,9 @@ pub fn adapt_ne_multiplier(current: f32, ne_level: f32, accuracy_delta: f32) -> 
     }
 
     let adjustment = if accuracy_delta > 0.0 {
-        0.05 // NE correlates with improvement → amplify
+        0.05
     } else if accuracy_delta < 0.0 {
-        -0.02 // NE correlates with decline → dampen
+        -0.02
     } else {
         0.0
     };
@@ -869,25 +905,9 @@ pub fn adapt_theta_freq(context_length: usize, waves_per_step: f32, dt: f32) -> 
 // Adaptive Gamma Frequency (Session P: Parameter #31)
 // ────────────────────────────────────────────────────────────────
 
-/// Compute adaptive gamma frequency from gamma-accuracy correlation.
-///
-/// Tracks whether gamma oscillations help or hurt learning. When high gamma
-/// correlates with accuracy improvement, increase gamma frequency to sharpen
-/// temporal precision. When it hurts, decrease to relax timing constraints.
-///
-/// `base_gamma`: starting gamma frequency (40.0 Hz default)
-/// `correlation`: rolling correlation between gamma activity and accuracy delta.
-///   Positive = gamma helps, negative = gamma hurts. Range approx [-1, 1].
-///
-/// Formula: `gamma_freq = base_gamma * (1.0 + correlation * 0.5)`
-///
-/// - Strong positive correlation (0.8) → gamma = 40 * 1.4 = 56 Hz
-/// - No correlation (0.0) → gamma = 40 Hz (unchanged)
-/// - Negative correlation (-0.5) → gamma = 40 * 0.75 = 30 Hz
-///
-/// Result clamped to [20, 80] Hz — below 20 isn't gamma, above 80 is biologically extreme.
-pub fn adapt_gamma_freq(base_gamma: f32, correlation: f32) -> f32 {
-    (base_gamma * (1.0 + correlation * 0.5)).clamp(20.0, 80.0)
+/// Scale gamma around the base frequency using a signed accuracy change.
+pub fn adapt_gamma_freq(base_gamma: f32, signal: f32) -> f32 {
+    (base_gamma * (1.0 + signal * 0.5)).clamp(20.0, 80.0)
 }
 
 // ────────────────────────────────────────────────────────────────
@@ -948,6 +968,17 @@ pub fn adapt_grid_size(alive_count: usize) -> u32 {
 // Adaptive Death Pressure Combination Mode (Session Q: Parameter #34)
 // Previously hardcoded as max(weak, few) in finalize_death_pressure.
 // Now the network chooses based on accuracy trajectory.
+
+/// Neurogenesis runs before the current test, so only completed epochs count.
+pub(crate) fn death_pressure_from_history(history: &[EpochMetrics]) -> u32 {
+    let [.., previous, latest] = history else {
+        return 0;
+    };
+    match (measured_accuracy(previous), measured_accuracy(latest)) {
+        (Some(previous), Some(latest)) => adapt_death_pressure_mode(latest, previous),
+        _ => 0,
+    }
+}
 
 /// Select death pressure combination mode from accuracy trajectory.
 ///
@@ -1046,99 +1077,6 @@ pub fn adapt_min_connection_count(sorted_active_weights: &[f32], cpn: usize) -> 
     };
 
     (cpn as f32 * multiplier).max(1.0)
-}
-
-// ────────────────────────────────────────────────────────────────
-// Honest Parameter Counting
-// ────────────────────────────────────────────────────────────────
-
-/// Count how many parameters are truly vs partially network-derived.
-///
-/// Returns `(truly_derived, partially_derived, total)` where total = truly + partially.
-///
-/// **Truly derived**: value computed from live network state (weights, traces, activity),
-/// changes during training. From the audit (AUDIT_HARDCODED_VS_FREE.md):
-///   - birth_threshold (mean activity), death_weight_threshold (p25),
-///     cpn (active_syn/alive), max_births (capacity-alive), max_deaths (alive),
-///     newborn_weight (median), wire_ratio (pre/post traces)
-///   - ne_multiplier (adapted from NE-accuracy correlation each epoch)
-///   - serotonin_multiplier (adapted from satisfaction frequency over 20-epoch window)
-///   - chemical_profiles (neutral init + drift = network discovers specialization)
-///   - prune_percentile (continuous sigmoid of C_diff / rolling_std)
-///   - drift_rate (scaled from |c_diff_delta| magnitude)
-///   - c_diff_breakpoints (rolling_std / 3.0 of C_diff history)
-///   - distance_cost (p95 of active synapse distances)
-///   - weight_variance (std of active weights * 0.1)
-///   - With TD: td_alpha (from C_diff volatility), td_error_window (from epoch timing),
-///     surprise_threshold (from error distribution), satisfaction_floor (from actual C_diff)
-///   - io_ratio (from vocab/middle relationship), npt_minimum (from vocab size)
-///   - stdp_a_plus (from weight distribution mean tracking)
-///   - stdp_a_minus (from a_plus with E/I balance ratio)
-///   - elig_decay (from task context length)
-///   - initial_weights (from fan-in Xavier scaling)
-///   - conn_prob (from target activation density)
-///   - middle_noise (from weight variance)
-///   - With STP: tau_f (from firing rate/ISI), tau_d (from tau_f ratio), u_base (from firing rate)
-///   - With oscillations: theta_freq (from context length), gamma_freq (from correlation)
-///   - With gap junctions: gj_rates (from network synchrony)
-///   - Session Q Metal kernel liberation:
-///     grid_size (from cbrt(alive)), death_combo_mode (from accuracy trajectory),
-///     growth_activity_weight (from pre/post means), birth_sigmoid_k (from occupancy),
-///     outgoing_ratio (uncapped), min_connection_count (now p10-percentile based)
-///
-/// **Partially derived**: formula uses network state but has hardcoded constants:
-///   - growth_weight (1+urgency formula)
-pub fn count_network_derived(args: &LabArgs) -> (usize, usize, usize) {
-    if !args.free {
-        return (0, 0, 0);
-    }
-
-    // Truly network-derived (from AUDIT_HARDCODED_VS_FREE.md)
-    // 7 base: birth_threshold, death_weight_threshold, cpn,
-    //         max_births, max_deaths, newborn_weight, wire_ratio
-    // 3 Session L: ne_multiplier, serotonin_multiplier, chemical_profiles
-    // 5 Session M: prune_percentile, drift_rate, c_diff_breakpoints,
-    //              distance_cost, weight_variance
-    // 2 Session N (always): io_ratio, npt_minimum
-    // 6 Session O: stdp_a_plus, stdp_a_minus, elig_decay,
-    //              initial_weights, conn_prob, middle_noise
-    // 6 Session Q: grid_size, death_combo_mode, growth_activity_weight,
-    //              birth_sigmoid_k, outgoing_ratio (uncapped), min_connection_count (p10-based)
-    // Note: min_connection_count promoted from partially → truly derived (Session Q)
-    let mut truly = 30; // 23 + 6 Session Q + 1 promotion from partial
-
-    // Partially network-derived (formula + hardcoded constants)
-    // 1: growth_weight (1+urgency formula)
-    // Note: min_connection_count was here (0.1 multiplier) but promoted to truly (Session Q)
-    let partially = 1;
-
-    // TD parameters (only when v2 + TD enabled)
-    if args.v2 && !args.no_td {
-        // Session N: td_alpha (C_diff volatility), td_error_window (epoch timing),
-        //            surprise_threshold (error distribution), satisfaction_floor (actual C_diff)
-        truly += 4;
-    }
-
-    // STP parameters (only when v2 + STP enabled)
-    if args.v2 && !args.no_stp {
-        // Session P: tau_f (from ISI), tau_d (from tau_f ratio), u_base (from firing rate)
-        truly += 3;
-    }
-
-    // Oscillation parameters (only when v2 + oscillations enabled)
-    if args.v2 && !args.no_osc {
-        // Session P: theta_freq (from context length), gamma_freq (from correlation)
-        truly += 2;
-    }
-
-    // Gap junction parameters (only when v2 + GJ enabled)
-    if args.v2 && !args.no_gj {
-        // Session P: gj_ltp/gj_ltd/gj_threshold (from network synchrony)
-        truly += 1; // counted as 1 composite: gj_rates adapted from synchrony
-    }
-
-    let total = truly + partially;
-    (truly, partially, total)
 }
 
 // ────────────────────────────────────────────────────────────────
@@ -1680,65 +1618,6 @@ mod tests {
         assert_eq!(result, 0.7, "zero window should not change multiplier");
     }
 
-    // ── Honest Parameter Counting ──
-
-    #[test]
-    fn count_derived_non_free_returns_zero() {
-        let args = LabArgs::default();
-        let (truly, partially, total) = count_network_derived(&args);
-        assert_eq!(truly, 0);
-        assert_eq!(partially, 0);
-        assert_eq!(total, 0);
-    }
-
-    #[test]
-    fn count_derived_free_v1_returns_base() {
-        // Free mode without v2: 23 truly + 2 partially = 25
-        // 7 base + 3 L + 5 M + 2 N + 6 O (a_plus, a_minus, elig_decay, init_weights, conn_prob, noise)
-        let mut args = LabArgs::default();
-        args.free = true;
-        let (truly, partially, total) = count_network_derived(&args);
-        assert_eq!(truly, 30, "30 truly derived in free mode (23 base + 7 Session Q)");
-        assert_eq!(partially, 1, "1 partially derived in free mode");
-        assert_eq!(total, 31);
-    }
-
-    #[test]
-    fn count_derived_free_v2_full() {
-        // Free + v2 (all on): 33 truly + 2 partially = 35
-        // 23 base + 4 TD + 3 STP + 2 osc + 1 GJ
-        let mut args = LabArgs::default();
-        args.free = true;
-        args.v2 = true;
-        let (truly, partially, total) = count_network_derived(&args);
-        assert_eq!(truly, 40, "40 truly derived (30 base + 4 TD + 3 STP + 2 osc + 1 GJ)");
-        assert_eq!(partially, 1, "1 partially derived");
-        assert_eq!(total, 41);
-    }
-
-    #[test]
-    fn count_derived_free_v2_no_td() {
-        // Free + v2 but no TD: 29 truly + 2 partially = 31
-        // 23 base + 3 STP + 2 osc + 1 GJ
-        let mut args = LabArgs::default();
-        args.free = true;
-        args.v2 = true;
-        args.no_td = true;
-        let (truly, partially, total) = count_network_derived(&args);
-        assert_eq!(truly, 36, "36 truly derived (30 + 3 STP + 2 osc + 1 GJ)");
-        assert_eq!(partially, 1, "No TD → no TD params, but STP/osc/GJ still count");
-        assert_eq!(total, 37);
-    }
-
-    #[test]
-    fn count_derived_total_is_sum() {
-        let mut args = LabArgs::default();
-        args.free = true;
-        args.v2 = true;
-        let (truly, partially, total) = count_network_derived(&args);
-        assert_eq!(total, truly + partially, "total must equal truly + partially");
-    }
-
     // ── Birth Pressure Scaling (pure math, no adaptive func needed) ──
 
     #[test]
@@ -1910,34 +1789,6 @@ mod tests {
         };
         let var = adaptive_weight_variance(&stats);
         assert!(var >= 0.001, "variance should be floored at 0.001, got {var}");
-    }
-
-    // ── Session M→N: count_network_derived updated ──
-    // (Session N promoted TD params to truly derived + added io_ratio/npt_minimum)
-
-    #[test]
-    fn count_derived_session_n_free_v1() {
-        // Free mode v1: 23 truly + 2 partially = 25
-        // 7 base + 3 L + 5 M + 2 N + 6 O
-        let mut args = LabArgs::default();
-        args.free = true;
-        let (truly, partially, total) = count_network_derived(&args);
-        assert_eq!(truly, 30, "30 truly derived (7+3+5+2+6+7 Session Q)");
-        assert_eq!(partially, 1, "1 partially derived");
-        assert_eq!(total, 31);
-    }
-
-    #[test]
-    fn count_derived_session_n_free_v2_td() {
-        // Free + v2 (all on): 33 truly + 2 partially = 35
-        // 23 base + 4 TD + 3 STP + 2 osc + 1 GJ
-        let mut args = LabArgs::default();
-        args.free = true;
-        args.v2 = true;
-        let (truly, partially, total) = count_network_derived(&args);
-        assert_eq!(truly, 40, "40 truly derived (30+4+3+2+1)");
-        assert_eq!(partially, 1, "1 partially derived");
-        assert_eq!(total, 41);
     }
 
     // ── Session N: Adaptive TD Alpha ──
@@ -2303,33 +2154,6 @@ mod tests {
         assert!((noise - 0.1).abs() < f32::EPSILON, "empty → fallback 0.1, got {noise}");
     }
 
-    // ── Session O: count_network_derived updated ──
-
-    #[test]
-    fn count_derived_session_o_free_v1() {
-        // Free mode v1: 23 truly + 2 partially = 25
-        // 7 base + 3 L + 5 M + 2 N + 6 O
-        let mut args = LabArgs::default();
-        args.free = true;
-        let (truly, partially, total) = count_network_derived(&args);
-        assert_eq!(truly, 30, "30 truly derived (7+3+5+2+6+7Q), got {truly}");
-        assert_eq!(partially, 1, "1 partially derived");
-        assert_eq!(total, 31);
-    }
-
-    #[test]
-    fn count_derived_session_o_free_v2_td() {
-        // Free + v2 (all on): 33 truly + 2 partially = 35
-        // 23 base + 4 TD + 3 STP + 2 osc + 1 GJ
-        let mut args = LabArgs::default();
-        args.free = true;
-        args.v2 = true;
-        let (truly, partially, total) = count_network_derived(&args);
-        assert_eq!(truly, 40, "40 truly derived (30+4+3+2+1), got {truly}");
-        assert_eq!(partially, 1, "1 partially derived");
-        assert_eq!(total, 41);
-    }
-
     // ── Session P: Adaptive STP tau_f ──
 
     #[test]
@@ -2471,31 +2295,6 @@ mod tests {
         assert!(thresh >= 0.2 && thresh <= 0.8, "threshold in bounds, got {thresh}");
     }
 
-    // ── Session P: count_network_derived with selective v2 features ──
-
-    #[test]
-    fn count_derived_session_p_selective_features() {
-        // Free + v2 but no STP, no osc, no GJ: only TD counts
-        let mut args = LabArgs::default();
-        args.free = true;
-        args.v2 = true;
-        args.no_stp = true;
-        args.no_osc = true;
-        args.no_gj = true;
-        let (truly, _, _) = count_network_derived(&args);
-        assert_eq!(truly, 34, "30 base + 4 TD only, got {truly}");
-
-        // Free + v2 with STP but no osc/GJ/TD
-        let mut args2 = LabArgs::default();
-        args2.free = true;
-        args2.v2 = true;
-        args2.no_td = true;
-        args2.no_osc = true;
-        args2.no_gj = true;
-        let (truly2, _, _) = count_network_derived(&args2);
-        assert_eq!(truly2, 33, "30 base + 3 STP only, got {truly2}");
-    }
-
     // ── Session Q: Metal Kernel Liberation ──
 
     #[test]
@@ -2627,26 +2426,44 @@ mod tests {
         assert_eq!(adapt_min_connection_count(&vec![0.1; 100], 0), 1.0);
     }
 
-    #[test]
-    fn count_derived_session_q_free_v1() {
-        // Free mode v1: 30 truly + 1 partially = 31
-        let mut args = LabArgs::default();
-        args.free = true;
-        let (truly, partially, total) = count_network_derived(&args);
-        assert_eq!(truly, 30, "30 truly derived (23 base + 7 Session Q), got {truly}");
-        assert_eq!(partially, 1, "1 partially derived (growth_weight)");
-        assert_eq!(total, 31);
+    fn measured_epoch(accuracy: f32, avg_c_diff: f32) -> EpochMetrics {
+        EpochMetrics {
+            test_count: 4,
+            accuracy,
+            avg_c_diff,
+            ..Default::default()
+        }
     }
 
     #[test]
-    fn count_derived_session_q_free_v2_all() {
-        // Free + v2 (all on): 40 truly + 1 partially = 41
-        let mut args = LabArgs::default();
-        args.free = true;
-        args.v2 = true;
-        let (truly, partially, total) = count_network_derived(&args);
-        assert_eq!(truly, 40, "40 truly derived (30+4+3+2+1), got {truly}");
-        assert_eq!(partially, 1, "1 partially derived");
-        assert_eq!(total, 41);
+    fn accuracy_feedback_waits_for_two_measured_epochs() {
+        let first = measured_epoch(0.75, 0.1);
+        let empty = EpochMetrics::default();
+        let update = |history: &[EpochMetrics], current: &EpochMetrics| {
+            accuracy_feedback(history, current, 2.0, 0.5, 37.0)
+        };
+        assert_eq!(update(&[], &first), (2.0, 37.0));
+        assert_eq!(death_pressure_from_history(&[]), 0);
+        let history = std::slice::from_ref(&first);
+        assert_eq!(death_pressure_from_history(history), 0);
+        assert_eq!(update(history, &empty), (2.0, 37.0));
+        assert_eq!(update(std::slice::from_ref(&empty), &first), (2.0, 37.0));
+        assert_eq!(death_pressure_from_history(&[first, empty]), 0);
+    }
+
+    #[test]
+    fn accuracy_feedback_uses_real_changes_even_when_c_diff_moves_oppositely() {
+        let mut history = vec![measured_epoch(0.0, 0.1)];
+        for (test, expected_ne, expected_gamma, mode) in [
+            (measured_epoch(0.5, 0.0), 2.05, 50.0, 2),
+            (measured_epoch(0.25, 0.1), 1.98, 35.0, 1),
+            (measured_epoch(0.25, 0.2), 2.0, 40.0, 0),
+        ] {
+            let (ne, gamma) = accuracy_feedback(&history, &test, 2.0, 0.5, 40.0);
+            assert!((ne - expected_ne).abs() < 1e-6);
+            assert_eq!(gamma, expected_gamma);
+            history.push(test);
+            assert_eq!(death_pressure_from_history(&history), mode);
+        }
     }
 }

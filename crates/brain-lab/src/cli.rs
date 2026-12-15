@@ -786,20 +786,14 @@ pub struct PlasticityArgs {
     #[arg(long)]
     pub io_scale: bool,
 
-    /// Full self-organization: network-derived thresholds, every epoch
+    /// Enable per-epoch plasticity and neurogenesis with adaptive heuristics
     #[arg(long,
-        long_help = "Enable free mode — full network self-organization.\n\n\
-        Automatically enables plasticity + neurogenesis every epoch with\n\
-        ALL thresholds derived from the network's own state:\n\n\
-        - Prune threshold: 5th percentile of weight distribution\n\
-        - Growth weight: median of active synapses\n\
-        - Birth/death: from activity traces and connection counts\n\
-        - Teaching current: scales with error (250 × (1-accuracy))\n\
-        - Chemical profiles: drift based on C_diff performance\n\
-        - IO scaling: auto neurons-per-token from middle size\n\n\
-        With --v2, also adapts TD alpha, STP parameters, oscillation\n\
-        frequencies, and gap junction rates from network dynamics.\n\
-        Currently derives 30+ parameters from network state (see info --show-freedom)."
+        long_help = "Enable plasticity and neurogenesis every epoch.\n\n\
+        Configured heuristics adjust parameters using network statistics\n\
+        and replay scores on the training text. Teaching strength scales\n\
+        with the previous replay error. Changes in replay accuracy can\n\
+        adjust norepinephrine gain, death pressure and, when enabled,\n\
+        gamma frequency. Chemical profiles respond to changes in C_diff."
     )]
     pub free: bool,
 }

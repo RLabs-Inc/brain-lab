@@ -72,11 +72,6 @@ pub struct HeaderConfig {
     pub neuro_capacity: usize,
     pub io_scale: bool,
 
-    // ── Derived Parameters ──
-    pub derived_count: usize,
-    pub partially_derived_count: usize,
-    pub total_params: usize,
-
     // ── Modes ──
     pub display_mode: String,
     pub verify: bool,
@@ -289,10 +284,7 @@ pub struct SummaryData {
     // ── Best generation (may be empty) ──
     pub best_generation: Option<BestGeneration>,
 
-    // ── Freed parameters ──
-    pub truly_derived: usize,
-    pub partially_derived: usize,
-    pub total_adaptive: usize,
+    // ── Free mode configuration ──
     pub free_mode: bool,
 }
 
@@ -702,8 +694,8 @@ impl StreamingDisplay {
 
         // C_diff with coloring
         let c_val = format!("{:>+.4}", data.c_diff);
-        let is_new_c_peak =
-            data.c_diff >= data.peak_c_diff && data.c_diff > f32::NEG_INFINITY;
+        let is_new_c_peak = data.peak_c_diff_epoch == data.epoch + 1
+            && data.c_diff >= data.peak_c_diff && data.c_diff > 0.0;
         let c_colored = if is_new_c_peak {
             color::bold_green(&c_val)
         } else if data.c_diff > 0.0 {
@@ -722,7 +714,8 @@ impl StreamingDisplay {
         } else {
             0.0
         };
-        let is_new_a_peak = data.accuracy >= data.peak_accuracy && data.accuracy > 0.0;
+        let is_new_a_peak = data.peak_accuracy_epoch == data.epoch + 1
+            && data.accuracy >= data.peak_accuracy && data.accuracy > 0.0;
         let acc_colored = if is_new_a_peak {
             color::bold_green(&acc_val)
         } else {
@@ -748,7 +741,7 @@ impl StreamingDisplay {
         };
 
         format!(
-            "│ C_diff={c} acc={a} CVR={cvr} spk/n={sn:.1} waves={w}{star}",
+            "│ Training replay C_diff={c} acc={a} CVR={cvr} spk/n={sn:.1} waves={w}{star}",
             c = c_colored,
             a = acc_colored,
             cvr = cvr_colored,
@@ -790,7 +783,7 @@ impl StreamingDisplay {
         let (want_line, got_line) = aligned_comparison(&data.want, &data.got, display_width);
 
         // Compute match count
-        let total = data.want.len().max(data.got.len());
+        let total = data.want.chars().count().max(data.got.chars().count());
         let match_count = data
             .want
             .chars()
@@ -1229,7 +1222,7 @@ impl StreamingDisplay {
         lines
     }
 
-    /// Format expanded autonomy display: each network-derived parameter on its own line.
+    /// Show the configured free-mode heuristics and their parameter sources.
     pub fn format_autonomy_section(
         &self,
         info: &AutonomyDisplay,
@@ -1237,22 +1230,7 @@ impl StreamingDisplay {
     ) -> Vec<String> {
         let mut lines = Vec::new();
 
-        let decision_str = if info.partially_derived_count > 0 {
-            format!(
-                "{} truly-derived / {} total ({} partially)",
-                info.network_derived_count, info.total_params, info.partially_derived_count,
-            )
-        } else {
-            format!(
-                "{} truly-derived / {} total",
-                info.network_derived_count, info.total_params,
-            )
-        };
-        lines.push(format!(
-            "│ {}     decisions: {}",
-            color::bold_cyan("Auto"),
-            color::bold_yellow(&decision_str),
-        ));
+        lines.push(format!("│ {}", color::bold_cyan("Configured heuristics")));
 
         // Per-parameter lines
         let params = [
@@ -1387,7 +1365,7 @@ impl StreamingDisplay {
     /// Print the full experiment summary with box-drawn display.
     ///
     /// Includes: learning curves, peak performance, top-5 epochs,
-    /// network evolution, best generation, and freed parameters.
+    /// network evolution, best generation, and free mode settings.
     pub fn print_summary(&self, data: &SummaryData) {
         let w = self.width.min(120);
 
@@ -1425,8 +1403,7 @@ impl StreamingDisplay {
             }
         }
 
-        // ── Freed Parameters ──
-        self.print_summary_freed_params(data, w);
+        self.print_summary_free_mode(data, w);
 
         println!("{}", box_footer(w));
         println!();
@@ -1479,12 +1456,12 @@ impl StreamingDisplay {
         lines.push(format!(
             "Best C_diff:  {} @ epoch {}",
             c_colored,
-            data.peak_c_diff_epoch + 1,
+            data.peak_c_diff_epoch,
         ));
         lines.push(format!(
-            "Best accuracy: {} @ epoch {}",
+            "Best training replay accuracy: {} @ epoch {}",
             a_colored,
-            data.peak_accuracy_epoch + 1,
+            data.peak_accuracy_epoch,
         ));
 
         lines
@@ -1619,36 +1596,19 @@ impl StreamingDisplay {
         );
     }
 
-    /// Format freed parameters summary section. Returns lines for testability.
-    pub fn format_summary_freed_params(&self, data: &SummaryData) -> Vec<String> {
-        let mut lines = Vec::new();
-
-        if data.free_mode {
-            let main_line = if data.partially_derived > 0 {
-                format!(
-                    "{} truly-derived / {} total ({} partially-derived)",
-                    color::bold_green(&data.truly_derived.to_string()),
-                    data.total_adaptive,
-                    data.partially_derived,
-                )
-            } else {
-                format!(
-                    "{} truly-derived / {} total adaptive parameters",
-                    color::bold_green(&data.truly_derived.to_string()),
-                    data.total_adaptive,
-                )
-            };
-            lines.push(main_line);
+    /// Describe the configured mode separately from the measured scores.
+    pub fn format_summary_free_mode(&self, data: &SummaryData) -> Vec<String> {
+        let mode = if data.free_mode {
+            "Free mode ON — heuristics use replay scores and network statistics."
         } else {
-            lines.push("Free mode: OFF (using hardcoded defaults)".to_string());
-        }
-
-        lines
+            "Free mode OFF"
+        };
+        vec![mode.to_string()]
     }
 
-    fn print_summary_freed_params(&self, data: &SummaryData, w: usize) {
-        println!("{}", box_section("Freed Parameters", w));
-        for line in self.format_summary_freed_params(data) {
+    fn print_summary_free_mode(&self, data: &SummaryData, w: usize) {
+        println!("{}", box_section("Configuration", w));
+        for line in self.format_summary_free_mode(data) {
             println!("{}", box_line(&line, w));
         }
     }
@@ -1661,7 +1621,7 @@ impl StreamingDisplay {
     pub fn print_verify(&self, summary: &VerifySummary) {
         let w = self.width.min(120);
 
-        println!("{}", box_header("CROSS-VALIDATION REPORT", w));
+        println!("{}", box_header("GPU AND CPU MEASUREMENT CHECK", w));
 
         for line in self.format_verify_report(summary) {
             println!("{}", box_line(&line, w));
@@ -1673,6 +1633,9 @@ impl StreamingDisplay {
 
     /// Format verify report lines. Returns lines for testability.
     pub fn format_verify_report(&self, summary: &VerifySummary) -> Vec<String> {
+        if summary.total_tests == 0 {
+            return vec!["No measurements to compare.".to_string()];
+        }
         let mut lines = Vec::new();
 
         let rate = summary.agreement_rate() * 100.0;
@@ -1691,7 +1654,7 @@ impl StreamingDisplay {
             color::bold_red("FAIL")
         };
 
-        lines.push(format!("Status: {}", status));
+        lines.push(format!("GPU and CPU C_diff sign agreement  {}", status));
         lines.push(format!(
             "Tests: {}  Agree: {}  Disagree: {}  Rate: {}",
             summary.total_tests,
@@ -1902,7 +1865,7 @@ impl StreamingDisplay {
         println!(
             "{}",
             box_line(
-                &color::bold_green("ON — network-derived thresholds, every epoch, no caps"),
+                &color::bold_green("ON — configured heuristics update parameters each epoch"),
                 w,
             )
         );
@@ -1931,28 +1894,14 @@ impl StreamingDisplay {
         // IO scale
         if config.io_scale || config.token_density.is_none() {
             let io = format!(
-                "IO scale:     free (npt={}, io_size={}, 20% of middle)",
+                "IO scale:     npt={}, io_size={}",
                 config.npt, config.io_size,
             );
             println!("{}", box_line(&io, w));
         }
 
-        // Derived parameter count
-        let derived = if config.partially_derived_count > 0 {
-            format!(
-                "Decisions:    {} truly-derived / {} total ({} partially)",
-                color::bold_green(&config.derived_count.to_string()),
-                config.total_params,
-                config.partially_derived_count,
-            )
-        } else {
-            format!(
-                "Decisions:    {} truly-derived / {} total",
-                color::bold_green(&config.derived_count.to_string()),
-                config.total_params,
-            )
-        };
-        println!("{}", box_line(&derived, w));
+        println!("{}", box_line("Teaching strength uses the previous replay accuracy.", w));
+        println!("{}", box_line("Chemical profiles respond to changes in C_diff.", w));
     }
 
     fn print_modes_panel(&self, config: &HeaderConfig, w: usize) {
@@ -2590,9 +2539,6 @@ mod tests {
             neuro_interval: 25,
             neuro_capacity: 60_000,
             io_scale: false,
-            derived_count: 0,
-            partially_derived_count: 0,
-            total_params: 0,
             display_mode: "live".into(),
             verify: false,
             gen: None,
@@ -2738,11 +2684,23 @@ mod tests {
         let data = test_epoch_data();
         let line = display.format_metrics_line(&data, 100);
         let plain = strip_ansi(&line);
+        assert!(plain.contains("Training replay"));
         assert!(plain.contains("C_diff="));
         assert!(plain.contains("acc="));
         assert!(plain.contains("CVR="));
         assert!(plain.contains("spk/n="));
         assert!(plain.contains("waves="));
+    }
+
+    #[test]
+    fn silent_replay_has_no_peak_star() {
+        let display = StreamingDisplay::with_width(100);
+        let mut data = test_epoch_data();
+        data.accuracy = 0.0;
+        data.peak_accuracy = 0.0;
+        data.c_diff = 0.0;
+        data.peak_c_diff = 0.0;
+        assert!(!display.format_metrics_line(&data, 100).contains('★'));
     }
 
     #[test]
@@ -2813,6 +2771,16 @@ mod tests {
         let match_plain = strip_ansi(&match_line);
         assert!(match_plain.contains("✓"));
         assert!(match_plain.contains("%"));
+    }
+
+    #[test]
+    fn replay_preview_counts_characters_including_abstentions() {
+        let display = StreamingDisplay::with_width(100);
+        let mut data = test_epoch_data();
+        data.want = "é?".into();
+        data.got = "é∅".into();
+        let (_, _, summary) = display.format_want_got(&data, 100);
+        assert!(strip_ansi(&summary).contains("1/2 ✓ 50%"));
     }
 
     #[test]
@@ -2947,9 +2915,6 @@ mod tests {
         config.plast_interval = 1;
         config.neuro_interval = 1;
         config.io_scale = true;
-        config.derived_count = 7;
-        config.partially_derived_count = 6;
-        config.total_params = 13;
         display.print_header(&config);
     }
 
@@ -3011,18 +2976,6 @@ mod tests {
         assert_eq!(config.total_synapses, 50_750_000);
         assert!(config.v2);
         assert!(!config.free);
-    }
-
-    #[test]
-    fn header_config_free_mode_derived_count() {
-        let mut config = test_config();
-        config.free = true;
-        config.derived_count = 7;
-        config.partially_derived_count = 6;
-        config.total_params = 13;
-        assert_eq!(config.derived_count, 7);
-        assert_eq!(config.partially_derived_count, 6);
-        assert_eq!(config.total_params, 13);
     }
 
     // ────────────────────────────────────────────────────────────
@@ -3102,9 +3055,6 @@ mod tests {
             dist_cost_source: "p95=3.2→0.94".into(),
             wt_var_source: "0.012←std*0.1".into(),
             breakpoint_source: "std/3=0.003".into(),
-            network_derived_count: 27,
-            partially_derived_count: 2,
-            total_params: 29,
         }
     }
 
@@ -3263,13 +3213,13 @@ mod tests {
     // ── Autonomy section ──
 
     #[test]
-    fn autonomy_section_derived_count() {
+    fn autonomy_section_labels_configured_heuristics() {
         let display = StreamingDisplay::with_width(100);
         let info = test_autonomy();
         let lines = display.format_autonomy_section(&info, 100);
         let all_plain: String = lines.iter().map(|l| strip_ansi(l)).collect::<Vec<_>>().join("\n");
-        assert!(all_plain.contains("Auto"));
-        assert!(all_plain.contains("27 truly-derived / 29 total (2 partially)"));
+        assert_eq!(all_plain.lines().next(), Some("│ Configured heuristics"));
+        assert!(all_plain.contains(&info.ne_mult_source));
     }
 
     #[test]
@@ -3519,9 +3469,9 @@ mod tests {
             c_diff_history: c_diffs,
             accuracy_history: accs,
             peak_c_diff: 0.09,
-            peak_c_diff_epoch: 9,
+            peak_c_diff_epoch: 10,
             peak_accuracy: 0.9,
-            peak_accuracy_epoch: 9,
+            peak_accuracy_epoch: 10,
             initial: NetworkSnapshot {
                 total_neurons: 50_000,
                 alive_neurons: 50_000,
@@ -3543,9 +3493,6 @@ mod tests {
                 bg.update("rab", "bitrab", &[0.8, 0.6, 0.4, 0.5, 0.3, 0.7], 5);
                 bg
             }),
-            truly_derived: 30,
-            partially_derived: 1,
-            total_adaptive: 31,
             free_mode: true,
         }
     }
@@ -3593,12 +3540,16 @@ mod tests {
                 weight_std: 0.05,
             },
             best_generation: None,
-            truly_derived: 0,
-            partially_derived: 0,
-            total_adaptive: 0,
             free_mode: false,
         };
         display.print_summary(&data);
+    }
+
+    #[test]
+    fn replay_summary_keeps_one_based_peak_epochs() {
+        let display = StreamingDisplay::with_width(100);
+        let lines = display.format_summary_peaks(&test_summary_data());
+        assert!(lines.iter().all(|line| line.ends_with("@ epoch 10")));
     }
 
     #[test]
@@ -3655,25 +3606,32 @@ mod tests {
     }
 
     #[test]
-    fn summary_freed_params_free_mode() {
+    fn summary_free_mode_enabled() {
         let display = StreamingDisplay::with_width(100);
         let data = test_summary_data();
-        let lines = display.format_summary_freed_params(&data);
+        let lines = display.format_summary_free_mode(&data);
         assert_eq!(lines.len(), 1);
         let plain = strip_ansi(&lines[0]);
-        assert!(plain.contains("30"));
-        assert!(plain.contains("31"));
-        assert!(plain.contains("truly-derived"));
+        assert!(plain.contains("Free mode ON"));
+        assert!(plain.contains("heuristics"));
+        assert!(!plain.contains('/'));
     }
 
     #[test]
-    fn summary_freed_params_non_free() {
+    fn summary_free_mode_disabled() {
         let display = StreamingDisplay::with_width(100);
         let mut data = test_summary_data();
         data.free_mode = false;
-        let lines = display.format_summary_freed_params(&data);
+        let lines = display.format_summary_free_mode(&data);
         assert_eq!(lines.len(), 1);
         assert!(lines[0].contains("OFF"));
+    }
+
+    #[test]
+    fn verify_report_needs_measurements_before_reporting_agreement() {
+        let display = StreamingDisplay::with_width(100);
+        let lines = display.format_verify_report(&VerifySummary::new());
+        assert_eq!(lines, ["No measurements to compare."]);
     }
 
     #[test]
@@ -3692,6 +3650,7 @@ mod tests {
         let full = lines.join("\n");
         let plain = strip_ansi(&full);
         assert!(plain.contains("PASS"));
+        assert!(plain.contains("C_diff sign agreement"));
         assert!(plain.contains("100.0%"));
         // No disagreement table
         assert!(!plain.contains("Delta"));

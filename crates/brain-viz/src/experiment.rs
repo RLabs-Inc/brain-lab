@@ -184,7 +184,7 @@ pub struct ChemistryDisplay {
     pub td_expected_reward: Option<f32>,
 }
 
-/// Autonomy indicators for free mode display.
+/// Parameter sources for the free mode display.
 #[derive(Debug, Clone)]
 pub struct AutonomyDisplay {
     /// Description of prune threshold origin (e.g., "5%ile")
@@ -213,12 +213,6 @@ pub struct AutonomyDisplay {
     pub wt_var_source: String,
     /// C_diff breakpoint source (e.g., "std/3=0.003" or "fixed 0.01")
     pub breakpoint_source: String,
-    /// Number of parameters truly derived from network state each epoch
-    pub network_derived_count: usize,
-    /// Number of parameters partially derived (formula + hardcoded constants)
-    pub partially_derived_count: usize,
-    /// Total adaptive parameters (truly + partially)
-    pub total_params: usize,
 }
 
 // ────────────────────────────────────────────────────────────────
@@ -275,7 +269,7 @@ impl ExperimentDisplay {
             self.peak_c_diff = row.c_diff;
             self.peak_c_diff_epoch = row.epoch + 1;
         }
-        if row.accuracy > self.peak_accuracy {
+        if self.rows.is_empty() || row.accuracy > self.peak_accuracy {
             self.peak_accuracy = row.accuracy;
             self.peak_accuracy_epoch = row.epoch + 1;
         }
@@ -324,7 +318,7 @@ impl ExperimentDisplay {
 
         // C_diff coloring: green if positive, red if negative, bold on new peak
         let c_val = format!("{:>+.4}", row.c_diff);
-        let is_new_c_peak = row.c_diff >= self.peak_c_diff && row.c_diff > f32::NEG_INFINITY;
+        let is_new_c_peak = self.peak_c_diff_epoch == epochs_done && row.c_diff > 0.0;
         let c_colored = if is_new_c_peak {
             color::bold_green(&c_val)
         } else if row.c_diff > 0.0 {
@@ -343,7 +337,7 @@ impl ExperimentDisplay {
         } else {
             0.0
         };
-        let is_new_a_peak = row.accuracy >= self.peak_accuracy && row.accuracy > 0.0;
+        let is_new_a_peak = self.peak_accuracy_epoch == epochs_done && row.accuracy > 0.0;
         let acc_colored = if is_new_a_peak {
             color::bold_green(&acc_val)
         } else {
@@ -383,7 +377,7 @@ impl ExperimentDisplay {
         };
 
         println!(
-            "[{bar}] {epoch:>3}/{total} | C_diff={c} {cs} | acc={a} {as_} | CVR={cvr} | best: C={bc} A={ba} | spk/n={sn:.0} | {timing}{star}",
+            "[{bar}] {epoch:>3}/{total} | Training replay C_diff={c} {cs} | acc={a} {as_} | CVR={cvr} | best: C={bc} A={ba} | spk/n={sn:.0} | {timing}{star}",
             epoch = epochs_done,
             total = row.total_epochs,
             c = c_colored,
@@ -642,23 +636,18 @@ impl ExperimentDisplay {
         );
     }
 
-    /// Print autonomy indicators (free mode only).
+    /// Print configured heuristics (free mode only).
     pub fn print_autonomy_line(info: &AutonomyDisplay) {
         use crate::color;
 
-        let decision_str = format!(
-            "{} truly-derived / {} total",
-            info.network_derived_count, info.total_params,
-        );
         println!(
-            "  {}     {}@{} {}@{} {}@{} {}@{} {}@{} | decisions: {}",
-            color::bold_cyan("Auto"),
+            "  {}     {}@{} {}@{} {}@{} {}@{} {}@{}",
+            color::bold_cyan("Configured heuristics"),
             color::dim("prune"), color::yellow(&info.prune_source),
             color::dim("grow"), color::yellow(&info.grow_source),
             color::dim("death"), color::yellow(&info.death_source),
             color::dim("birth"), color::yellow(&info.birth_source),
             color::dim("wire"), color::yellow(&info.wire_source),
-            color::bold_yellow(&decision_str),
         );
     }
 
@@ -682,7 +671,7 @@ impl ExperimentDisplay {
             "  Train:    {} spikes, {} waves, {:.1} spk/n",
             row.train_spikes, row.train_waves, spk_per_n
         );
-        println!("  Test:     {} chars measured", row.test_count);
+        println!("  Training replay of {} targets", row.test_count);
         if row.active_synapses > 0 {
             let active_pct = row.active_synapses as f64 / row.total_synapses.max(1) as f64 * 100.0;
             println!(
@@ -721,7 +710,7 @@ impl ExperimentDisplay {
         }
 
         println!();
-        println!("Epoch Results");
+        println!("Epoch results on training replay");
         println!("{}", "-".repeat(78));
         println!(
             "{:>5} {:>8} {:>8} {:>7} {:>8} {:>10} {:>8}",
@@ -997,7 +986,11 @@ impl Default for VerifySummary {
 /// Print cross-validation summary.
 pub fn print_verify_summary(summary: &VerifySummary) {
     println!();
-    println!("Cross-Validation (GPU vs CPU)");
+    println!("GPU and CPU C_diff sign agreement");
+    if summary.total_tests == 0 {
+        println!("No measurements to compare.");
+        return;
+    }
     println!("{}", "-".repeat(50));
     println!(
         "Tests: {} | Agree: {} | Disagree: {} | Rate: {:.1}%",
@@ -1098,6 +1091,15 @@ mod tests {
     }
 
     // ── Summary Display Tests ──
+
+    #[test]
+    fn zero_accuracy_still_has_a_valid_first_replay_epoch() {
+        let mut display = ExperimentDisplay::new(DisplayMode::Summary);
+        display.record_epoch(make_row(0, 2, 0.0, 0.0));
+        display.record_epoch(make_row(1, 2, 0.0, 0.0));
+        assert_eq!(display.peak_accuracy(), (0.0, 1));
+        assert_eq!(display.peak_c_diff(), (0.0, 1));
+    }
 
     #[test]
     fn summary_display_accumulates_rows_silently() {
@@ -1310,9 +1312,6 @@ mod tests {
             dist_cost_source: "p95→0.5".to_string(),
             wt_var_source: "0.01←std*0.1".to_string(),
             breakpoint_source: "std/3=0.003".to_string(),
-            network_derived_count: 23,
-            partially_derived_count: 2,
-            total_params: 25,
         });
     }
 
