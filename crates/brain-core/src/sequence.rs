@@ -9,10 +9,8 @@ pub const CHANNELS: usize = 180;
 pub const ACTIVE: usize = 20;
 pub const THRESHOLD: usize = 14;
 const CONTEXTS: usize = 32;
-const WIDTH: usize = CONTEXTS + 1; // one onset cell
-const CELLS: usize = CHANNELS * WIDTH;
 const NONE: u16 = u16::MAX;
-const _: () = assert!(CELLS < NONE as usize && CHANNELS <= 256);
+const _: () = assert!(CHANNELS <= 256);
 
 /// A valid sensory or motor event, independent of any human-readable symbol.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -102,7 +100,23 @@ struct Cell {
 /// Holds one event's worth of recurrent spikes. A new state starts a new turn.
 /// An unsupported prefix stays silent until a new turn begins.
 #[derive(Default)]
-pub struct State(Option<Population>);
+pub struct State {
+    spikes: Option<Population>,
+    width: usize,
+}
+
+impl State {
+    fn recent(&self, width: usize) -> Option<Population> {
+        // A cell ID from a different column layout cannot be reinterpreted.
+        self.spikes.map(|s| {
+            if self.width == width {
+                s
+            } else {
+                Population::EMPTY
+            }
+        })
+    }
+}
 
 /// No token vocabulary, input log or sequence keys. Storage does not grow with use.
 #[derive(Clone, PartialEq, Eq)]
@@ -112,17 +126,33 @@ pub struct SequenceMemory {
 
 impl Default for SequenceMemory {
     fn default() -> Self {
-        let cell = Cell {
-            incoming: Population::EMPTY,
-            outgoing: Axon::default(),
-        };
-        Self {
-            cells: vec![cell; CELLS].into_boxed_slice(),
-        }
+        Self::with_contexts(CONTEXTS).expect("valid default column width")
     }
 }
 
 impl SequenceMemory {
+    /// Allocate a bounded number of context cells per sensory channel.
+    /// One additional cell in each column responds at turn onset.
+    pub fn with_contexts(contexts: usize) -> Result<Self> {
+        if contexts == 0 || contexts >= NONE as usize / CHANNELS {
+            return Err(BrainError::InvalidConfig(format!(
+                "Expected 1 to {} context cells per channel for 16-bit cell IDs",
+                NONE as usize / CHANNELS - 1
+            )));
+        }
+        let cell = Cell {
+            incoming: Population::EMPTY,
+            outgoing: Axon::default(),
+        };
+        Ok(Self {
+            cells: vec![cell; CHANNELS * (contexts + 1)].into_boxed_slice(),
+        })
+    }
+
+    fn width(&self) -> usize {
+        self.cells.len() / CHANNELS
+    }
+
     pub fn allocated_bytes(&self) -> usize {
         std::mem::size_of_val(&*self.cells) + std::mem::size_of::<Self>()
     }
@@ -136,14 +166,15 @@ impl SequenceMemory {
 
     /// Advance without plasticity. A single event's activity can outlive a call.
     pub fn step(&self, state: &mut State, event: Frame) {
-        state.0 = Some(self.select(state.0, event, false));
+        state.spikes = Some(self.select(state.recent(self.width()), event, false));
+        state.width = self.width();
     }
 
     /// A motor channel needs independent drive from at least THRESHOLD cells.
     /// Partial frames, silence and ambiguous superpositions are not decoded.
     pub fn response(&self, state: &State) -> Option<Frame> {
         let mut current = [0u8; CHANNELS];
-        for id in state.0?.fired() {
+        for id in state.recent(self.width())?.fired() {
             self.cells[id].outgoing.excite(&mut current);
         }
         let mut spikes = [0; ACTIVE];
@@ -195,11 +226,13 @@ impl SequenceMemory {
     /// obtains the forecast through response() BEFORE revealing this event.
     /// Commits a single transition. Earlier observations remain on error.
     pub fn observe(&mut self, state: &mut State, event: Frame) -> Result<()> {
-        let next = self.recruit(state.0, event, |_, _| {})?;
-        if let Some(recent) = state.0 {
+        let previous = state.recent(self.width());
+        let next = self.recruit(previous, event, |_, _| {})?;
+        if let Some(recent) = previous {
             self.bind(recent, event);
         }
-        state.0 = Some(next);
+        state.spikes = Some(next);
+        state.width = self.width();
         Ok(())
     }
 
@@ -254,7 +287,7 @@ impl SequenceMemory {
         let mut firing = Population::EMPTY;
         let mut count = 0;
         for channel in event.0 {
-            let base = channel as usize * WIDTH;
+            let base = channel as usize * self.width();
             let selected = match previous {
                 None => Some(base),
                 Some(ref recent) => self.winner(base, recent, learn),
@@ -270,7 +303,7 @@ impl SequenceMemory {
     fn winner(&self, base: usize, recent: &Population, learn: bool) -> Option<usize> {
         let mut best = THRESHOLD - 1;
         let mut winner = None;
-        for id in (base + 1)..(base + WIDTH) {
+        for id in (base + 1)..(base + self.width()) {
             let incoming = &self.cells[id].incoming;
             // Context cells in a column are recruited in contiguous order.
             if *incoming == Population::EMPTY {
@@ -394,6 +427,19 @@ mod tests {
         n.observe(&mut state, b)?;
         assert_eq!(n.response(&state), None);
         assert_eq!(n.predict(&[c]), Some(b));
+        Ok(())
+    }
+
+    #[test]
+    fn widths_validate_bounds_and_never_reinterpret_stale_cell_ids() -> Result<()> {
+        assert!(SequenceMemory::with_contexts(0).is_err());
+        assert!(SequenceMemory::with_contexts(usize::MAX).is_err());
+        let wide = SequenceMemory::with_contexts(256)?;
+        let mut narrow = SequenceMemory::with_contexts(4)?;
+        let mut state = State::default();
+        wide.step(&mut state, code(160));
+        assert_eq!(narrow.response(&state), None);
+        assert!(narrow.observe(&mut state, code(10)).is_err());
         Ok(())
     }
 

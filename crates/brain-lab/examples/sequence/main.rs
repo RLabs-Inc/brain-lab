@@ -27,6 +27,13 @@ struct Args {
 enum Command {
     /// Learn one word at a time from plain lines and show prior forecasts
     Listen,
+    /// Vary context cells per channel while holding all lessons fixed
+    Scale {
+        #[arg(long,default_value_t=1,value_parser=clap::value_parser!(u32).range(1..))]
+        seeds: u32,
+        #[arg(long)]
+        json: bool,
+    },
     /// Compare trained, disabled and explicit storage on identical examples
     Eval {
         #[arg(long,default_value_t=3,value_parser=clap::value_parser!(u32).range(1..))]
@@ -170,6 +177,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = Args::parse();
     if let Some(Command::Eval { seeds, json }) = args.command {
         return eval::run(args.seed, seeds, json);
+    }
+    if let Some(Command::Scale { seeds, json }) = args.command {
+        return eval::scale::run(args.seed, seeds, json);
     }
     let listen = matches!(args.command, Some(Command::Listen));
     let mut session = Session::default();

@@ -6,6 +6,8 @@ use rand::{rngs::StdRng, seq::SliceRandom, Rng, SeedableRng};
 use serde::Serialize;
 use std::{mem::size_of, time::Instant};
 
+pub(super) mod scale;
+
 type Turn = Vec<Frame>;
 struct Case {
     turn: Turn,

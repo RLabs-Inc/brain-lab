@@ -17,6 +17,9 @@ pub struct Args {
     seed: u64,
     #[arg(long, default_value_t = 3, value_parser = clap::value_parser!(u32).range(1..))]
     seeds: u32,
+    /// Hidden population sizes to compare on identical episodes
+    #[arg(long, value_delimiter=',', default_value="540,4096", value_parser=clap::value_parser!(u32).range(1..))]
+    cells: Vec<u32>,
     /// Emit one JSON object per circuit size and seed
     #[arg(long)]
     json: bool,
@@ -350,8 +353,8 @@ pub fn run(args: Args) -> Result<()> {
         );
     }
     for step in 0..args.seeds {
-        for size in [540, 4096] {
-            let r = trial(args.seed + u64::from(step), size)?;
+        for &size in &args.cells {
+            let r = trial(args.seed + u64::from(step), size as usize)?;
             if args.json {
                 println!(
                     "{}",
