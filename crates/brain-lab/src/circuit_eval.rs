@@ -1,0 +1,314 @@
+//! An order-learning teacher and scorer. Only channel indices cross into
+//! the circuit. Feedback follows a randomly chosen exploratory action.
+use brain_core::{
+    circuit::{Action, Circuit},
+    BrainError, Result,
+};
+use rand::{
+    rngs::StdRng,
+    seq::{index, SliceRandom},
+    Rng, SeedableRng,
+};
+use serde::Serialize;
+
+#[derive(Debug, Clone, clap::Args)]
+pub struct Args {
+    #[arg(long, default_value_t = 42)]
+    seed: u64,
+    #[arg(long, default_value_t = 3, value_parser = clap::value_parser!(u32).range(1..))]
+    seeds: u32,
+    /// Emit one JSON object per circuit size and seed
+    #[arg(long)]
+    json: bool,
+}
+
+const INPUTS: usize = 180;
+const ACTIVE: usize = 20;
+type Alphabet = [Vec<usize>; 5];
+type Pair = [usize; 2];
+const PAIRS: [Pair; 10] = [
+    [0, 1],
+    [0, 2],
+    [0, 3],
+    [0, 4],
+    [1, 2],
+    [1, 3],
+    [1, 4],
+    [2, 3],
+    [2, 4],
+    [3, 4],
+];
+
+fn label([a, b]: Pair, alternate: bool) -> Action {
+    let forward = (5 + b - a) % 5 <= 2;
+    let triangle = [0, 1, 3].contains(&a) && [0, 1, 3].contains(&b);
+    if forward ^ (alternate && triangle) {
+        Action::Left
+    } else {
+        Action::Right
+    }
+}
+
+struct Lesson {
+    wiring: u64,
+    words: Alphabet,
+    noisy: Alphabet,
+    novel: Alphabet,
+    trials: Vec<(Pair, Action)>,
+}
+
+impl Lesson {
+    fn new(seed: u64) -> Self {
+        let mut seeds = StdRng::seed_from_u64(seed);
+        let wiring = seeds.gen();
+        let mut stimuli = StdRng::seed_from_u64(seeds.gen());
+        let mut teacher = StdRng::seed_from_u64(seeds.gen());
+        let mut alphabet =
+            || std::array::from_fn(|_| index::sample(&mut stimuli, INPUTS, ACTIVE).into_vec());
+        let words: Alphabet = alphabet();
+        let novel = alphabet();
+        let mut noisy = words.clone();
+        for pattern in &mut noisy {
+            let mut replacement = stimuli.gen_range(0..INPUTS);
+            while pattern.contains(&replacement) {
+                replacement = stimuli.gen_range(0..INPUTS);
+            }
+            pattern[0] = replacement;
+        }
+        let mut order: Vec<_> = PAIRS
+            .into_iter()
+            .flat_map(|[a, b]| [[a, b], [b, a]])
+            .collect();
+        order.shuffle(&mut teacher);
+        let trials = order
+            .into_iter()
+            .map(|pair| {
+                let action = if teacher.gen() {
+                    Action::Left
+                } else {
+                    Action::Right
+                };
+                (pair, action)
+            })
+            .collect();
+        Self {
+            wiring,
+            words,
+            noisy,
+            novel,
+            trials,
+        }
+    }
+
+    fn fresh(&self, size: usize) -> Result<Circuit> {
+        let mut rng = StdRng::seed_from_u64(self.wiring);
+        let mut bits = 0u64;
+        let mut remaining = 0;
+        Circuit::new(INPUTS, size, || {
+            if remaining == 0 {
+                bits = rng.gen();
+                remaining = 64;
+            }
+            remaining -= 1;
+            (bits >> remaining) & 1 != 0
+        })
+    }
+
+    fn trained(&self, size: usize, alternate: bool, shifted: bool) -> Result<Circuit> {
+        let mut n = self.fresh(size)?;
+        let mut previous = 0.0;
+        for &(pair, action) in &self.trials {
+            present(&mut n, &self.words, pair, 1, false)?;
+            n.act(action);
+            let reward = if action == label(pair, alternate) {
+                1.0
+            } else {
+                -1.0
+            };
+            n.feedback(if shifted { previous } else { reward })?;
+            previous = reward;
+        }
+        let mut clean = self.fresh(size)?;
+        clean.copy_weights_from(&n)?;
+        Ok(clean)
+    }
+}
+
+fn present(n: &mut Circuit, words: &Alphabet, [a, b]: Pair, gap: usize, clear: bool) -> Result<()> {
+    n.reset();
+    n.step(&words[a])?;
+    if clear {
+        n.reset();
+    }
+    for _ in 0..gap {
+        n.step(&[])?;
+    }
+    n.step(&words[b])
+}
+
+#[derive(Default, Serialize)]
+struct Score {
+    exact: usize,
+    pairs: usize,
+    abstentions: usize,
+    #[serde(skip)]
+    complete: [bool; 10],
+}
+
+fn test(
+    n: &mut Circuit,
+    words: &Alphabet,
+    gap: usize,
+    clear: bool,
+    alternate: bool,
+) -> Result<Score> {
+    let mut score = Score::default();
+    for (i, [a, b]) in PAIRS.into_iter().enumerate() {
+        let before = score.exact;
+        for pair in [[a, b], [b, a]] {
+            present(n, words, pair, gap, clear)?;
+            let prediction = n.response();
+            score.abstentions += usize::from(prediction.is_none());
+            score.exact += usize::from(prediction == Some(label(pair, alternate)));
+        }
+        score.complete[i] = score.exact == before + 2;
+        score.pairs += usize::from(score.complete[i]);
+    }
+    Ok(score)
+}
+
+#[derive(Serialize)]
+struct Run {
+    seed: u64,
+    hidden: usize,
+    learned: Score,
+    alternate: Score,
+    changed: usize,
+    retained: usize,
+    frozen: Score,
+    shifted: Score,
+    reset: Score,
+    short: Score,
+    long: Score,
+    noisy: Score,
+    unfamiliar_answers: usize,
+}
+
+fn trial(seed: u64, hidden: usize) -> Result<Run> {
+    let lesson = Lesson::new(seed);
+    let mut n = lesson.trained(hidden, false, false)?;
+    let mut other = lesson.trained(hidden, true, false)?;
+    let learned = test(&mut n, &lesson.words, 1, false, false)?;
+    let alternate = test(&mut other, &lesson.words, 1, false, true)?;
+    let mut changed = 0;
+    let mut retained = 0;
+    for (i, pair) in PAIRS.into_iter().enumerate() {
+        if learned.complete[i] && alternate.complete[i] {
+            if label(pair, false) != label(pair, true) {
+                changed += 1;
+            } else {
+                retained += 1;
+            }
+        }
+    }
+    let frozen = test(&mut lesson.fresh(hidden)?, &lesson.words, 1, false, false)?;
+    let shifted = test(
+        &mut lesson.trained(hidden, false, true)?,
+        &lesson.words,
+        1,
+        false,
+        false,
+    )?;
+    let reset = test(&mut n, &lesson.words, 1, true, false)?;
+    if frozen.abstentions != 20 || reset.pairs > 3 {
+        return Err(BrainError::Task(
+            "A circuit control exceeded its mathematical bound".into(),
+        ));
+    }
+    Ok(Run {
+        seed,
+        hidden,
+        learned,
+        alternate,
+        changed,
+        retained,
+        frozen,
+        shifted,
+        reset,
+        short: test(&mut n, &lesson.words, 0, false, false)?,
+        long: test(&mut n, &lesson.words, 3, false, false)?,
+        noisy: test(&mut n, &lesson.noisy, 1, false, false)?,
+        unfamiliar_answers: 20 - test(&mut n, &lesson.novel, 1, false, false)?.abstentions,
+    })
+}
+
+pub fn run(args: Args) -> Result<()> {
+    args.seed
+        .checked_add(u64::from(args.seeds - 1))
+        .ok_or_else(|| BrainError::InvalidConfig("circuit-eval seed range overflows u64".into()))?;
+    if !args.json {
+        println!(
+            "CPU · 20 training trials per circuit · 10 reversed pairs · 8 clear the additive bound"
+        );
+        println!("  seed cells  learn  other   flip  keep   cold  shift  reset   gap0  gap3  noisy   unfamiliar replies");
+    }
+    for step in 0..args.seeds {
+        for size in [540, 4096] {
+            let r = trial(args.seed + u64::from(step), size)?;
+            if args.json {
+                println!(
+                    "{}",
+                    serde_json::to_string(&r).map_err(|e| BrainError::Task(e.to_string()))?
+                );
+            } else {
+                println!("{:>6} {:>5} {:>6} {:>6} {:>4}/3 {:>3}/7 {:>6} {:>6} {:>6} {:>6} {:>5} {:>6} {:>8}/20",
+                    r.seed,r.hidden,r.learned.pairs,r.alternate.pairs,r.changed,r.retained,r.frozen.pairs,
+                    r.shifted.pairs,r.reset.pairs,r.short.pairs,r.long.pairs,r.noisy.pairs,r.unfamiliar_answers);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn teachers_are_balanced_and_only_three_pairs_change() {
+        let lesson = Lesson::new(12);
+        for alt in [false, true] {
+            for slot in 0..2 {
+                for word in 0..5 {
+                    let mut counts = [0; 2];
+                    for &(pair, _) in &lesson.trials {
+                        if pair[slot] == word {
+                            counts[label(pair, alt) as usize] += 1;
+                        }
+                    }
+                    assert_eq!(counts, [2, 2]);
+                }
+            }
+        }
+        let mut changed = 0;
+        for [a, b] in PAIRS {
+            for alt in [false, true] {
+                assert_eq!(label([a, b], alt), label([b, a], alt).opposite());
+            }
+            changed += usize::from(label([a, b], true) != label([a, b], false));
+        }
+        assert_eq!(changed, 3);
+    }
+
+    #[test]
+    fn transplant_and_controls_are_deterministic() -> Result<()> {
+        let r = trial(23, 540)?;
+        assert_eq!(r.frozen.abstentions, 20);
+        assert!(r.reset.pairs <= 3);
+        assert_eq!(
+            serde_json::to_string(&r).unwrap(),
+            serde_json::to_string(&trial(23, 540)?).unwrap()
+        );
+        Ok(())
+    }
+}

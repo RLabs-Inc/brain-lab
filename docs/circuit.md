@@ -18,3 +18,20 @@ The reference implementation runs on the CPU. Use 180 sensory channels, 20 activ
 - An exact ordered-pair table can get 10/10 on the original input and abstain on unknown pairs. A constant or orderless rule gets 0/10. A one-cue classifier can get at most 3/10. For an additive score `f(first) + g(second) + b`, getting both directions right requires ranking the endpoints by `f − g`. In any ranking the top has two incoming edges and the bottom has two outgoing edges. At most one is shared. At least three edges must fail, leaving at most 7/10.
 
 Use development seeds 42–44. Report **how many blocks reach 8/10** to clear the additive bound, even on disappointing runs. Treat false answers on new symbols and failures under a changed teacher as separate limitations. Preserve the first results before changing anything. A pass would show order-sensitive recall on this task. It could not establish a language skill, a need for recurrence or superiority to a lookup table.
+
+## First run
+
+Debug CPU, locked dependencies, Rust 1.100.1. Each cell in the last five columns counts complete reversal pairs out of ten. The short, long and noise columns use the first teacher's weights.
+
+| Seed | Hidden cells | Original | Other teacher | Short | Long | Noise |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 42 | 540 | 6 | 8 | 1 | 2 | 0 |
+| 43 | 540 | 4 | 8 | 0 | 0 | 0 |
+| 44 | 540 | 3 | 4 | 0 | 1 | 1 |
+| 42 | 4,096 | 10 | 9 | 0 | 1 | 0 |
+| 43 | 4,096 | 8 | 6 | 0 | 1 | 0 |
+| 44 | 4,096 | 7 | 7 | 0 | 0 | 0 |
+
+For the first teacher, 2/3 large circuits and 0/3 small circuits cleared the additive bound. At the larger size, only 6/9 changed pairs and 13/21 retained pairs passed under **both** teachers. Frozen and cleared-state circuits scored zero pairs. Shifting feedback gave 7/30 at each size. The small circuits answered 1/60 unfamiliar prompts, the large ones 0/60. Neither size handled timing changes or noise well.
+
+**Next diagnostic, specified after seeing those failures.** Keep training and the original response rule fixed. Also score the same motor currents with no minimum margin, keeping silence and ties as abstentions. Repeat both conditions on seeds 2001–2020. Count false responses to unfamiliar symbols as well as recovered pairs. Weak signals may still carry information, but a lower threshold may also force guesses.

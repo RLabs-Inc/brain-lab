@@ -32,3 +32,6 @@ pub use error::*;
 pub use types::*;
 pub use chemistry::*;
 pub use encoding::*;
+
+/// Reference spiking circuit for causal learning experiments.
+pub mod circuit;
