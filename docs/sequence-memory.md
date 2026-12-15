@@ -31,6 +31,7 @@ next  "drums"
 ```sh
 target/debug/examples/sequence listen < examples/listen.txt
 target/debug/examples/sequence < examples/sequence.txt
+target/debug/examples/sequence grow --limit 20 --prune < examples/recycle.txt
 target/debug/examples/sequence eval --seed 91001 --seeds 32 --json
 cargo test --locked --no-default-features -p brain-lab --example sequence
 cargo test --locked -p brain-core sequence::
@@ -49,7 +50,7 @@ Without `listen`, a bare phrase makes a read-only prediction. A following `=> wo
 
 The [learner](../crates/brain-core/src/sequence.rs) is an event-driven threshold circuit with binary connectivity. It does not simulate physical membrane time, reward chemistry or free-running language generation. Active cells receive a fixed sparse set of incoming contacts at recruitment. Assigning the observed output as binary outgoing contacts is direct supervision. The organization resembles a tree of shared prefixes. It is a form of memory, even without explicit sequence keys.
 
-The [host](../crates/brain-lab/examples/sequence/main.rs) reads a line, supplies frames one at a time and retains a decoding vocabulary. Only the explicit teaching mode saves the current turn for replay when an outcome arrives. The listener uses the prior population alone and updates once per word. The host vocabulary can grow. The circuit has fixed storage. A session has no automatic way to tell a change of mind from a second equally valid answer.
+The [host](../crates/brain-lab/examples/sequence/main.rs) reads a line, supplies frames one at a time and retains a decoding vocabulary. Only the explicit teaching mode saves the current turn for replay when an outcome arrives. The listener uses the prior population alone and updates once per word. The host vocabulary can grow. The default circuit has fixed storage. The optional `grow` mode for explicit teaching draws context cells from a bounded shared pool. Adding `--prune` allows recycling and forgetting. A session has no automatic way to tell a change of mind from a second equally valid answer.
 
 The [evaluator](../crates/brain-lab/examples/sequence/eval.rs) receives predictions as raw channels and contains the protocol, synthetic worlds, answer keys and explicit lookup comparisons. It cannot fall back to the text vocabulary. The size and coincidence thresholds are design choices inherited from the earlier pulse width and an allowance for missing spikes. No biological calibration or optimization is claimed.
 

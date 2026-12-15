@@ -1,7 +1,9 @@
 //! Experimental CPU sequence memory, independent of the dialogue interpreter.
 mod eval;
 
-use brain_core::sequence::{Frame, SequenceMemory, State, ACTIVE, CHANNELS};
+use brain_core::sequence::{
+    Frame, GrowingMemory, Recycling, SequenceMemory, State, ACTIVE, CHANNELS,
+};
 use clap::{Parser, Subcommand};
 use rand::{rngs::StdRng, seq::index, SeedableRng};
 use sha2::{Digest, Sha256};
@@ -27,6 +29,15 @@ struct Args {
 enum Command {
     /// Learn one word at a time from plain lines and show prior forecasts
     Listen,
+    /// Teach explicit outcomes with a shared pool of context cells
+    Grow {
+        /// Maximum context cells in addition to the onset population
+        #[arg(long, default_value_t = 1440)]
+        limit: usize,
+        /// Allow older answers to be forgotten when the pool is full
+        #[arg(long)]
+        prune: bool,
+    },
     /// Compare fixed allocation, local growth and recycling
     Structure {
         #[arg(long,default_value_t=1,value_parser=clap::value_parser!(u32).range(1..))]
@@ -77,9 +88,20 @@ fn display(answer: Option<&str>) -> String {
     answer.map_or_else(|| "?".into(), |word| format!("{word:?}"))
 }
 
+enum Memory {
+    Fixed(SequenceMemory),
+    Growing(GrowingMemory),
+}
+
+impl Default for Memory {
+    fn default() -> Self {
+        Self::Fixed(SequenceMemory::default())
+    }
+}
+
 #[derive(Default)]
 struct Session {
-    memory: SequenceMemory,
+    memory: Memory,
     // Only decode a complete motor pattern. Never search by cue or nearest word.
     vocabulary: BTreeMap<Frame, String>,
     // A single turn for delayed supervision. Never consulted during inference.
@@ -88,24 +110,20 @@ struct Session {
 
 impl Session {
     fn present(&mut self, seed: u64, phrase: &str) -> Option<&str> {
-        let mut state = State::default();
-        let mut lesson = Vec::new();
-        for word in phrase.split_whitespace() {
-            let event = encode(seed, word);
-            self.memory.step(&mut state, event);
-            lesson.push(event);
-        }
+        let lesson: Vec<_> = phrase
+            .split_whitespace()
+            .map(|word| encode(seed, word))
+            .collect();
+        let answer = match &self.memory {
+            Memory::Fixed(n) => n.predict(&lesson),
+            Memory::Growing(n) => n.predict(&lesson),
+        };
         self.pending = Some(lesson);
-        let answer = self.memory.response(&state)?;
-        self.vocabulary.get(&answer).map(String::as_str)
+        self.vocabulary.get(&answer?).map(String::as_str)
     }
 
-    fn check_word(&self, code: Frame, word: &str) -> io::Result<()> {
-        if self
-            .vocabulary
-            .get(&code)
-            .is_some_and(|known| known != word)
-        {
+    fn check_word(vocabulary: &BTreeMap<Frame, String>, code: Frame, word: &str) -> io::Result<()> {
+        if vocabulary.get(&code).is_some_and(|known| known != word) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "Two words share a code",
@@ -124,27 +142,29 @@ impl Session {
                 "Unsupported control character",
             ));
         }
+        let Memory::Fixed(memory) = &mut self.memory else {
+            return Err(io::Error::other("Listening needs the streaming circuit"));
+        };
         let mut state = State::default();
         for word in line.split_whitespace() {
             // Resolve the previous output before encoding the next token.
-            let prior = self.memory.response(&state);
+            let prior = memory.response(&state);
             let label = display(
                 prior
                     .and_then(|f| self.vocabulary.get(&f))
                     .map(String::as_str),
             );
             let event = encode(seed, word);
-            self.check_word(event, word)?;
+            Self::check_word(&self.vocabulary, event, word)?;
             writeln!(out, "{label:>12}  →  {word:?}")?;
-            self.memory
+            memory
                 .observe(&mut state, event)
                 .map_err(io::Error::other)?;
             self.vocabulary
                 .entry(event)
                 .or_insert_with(|| word.to_owned());
         }
-        let next = self
-            .memory
+        let next = memory
             .response(&state)
             .and_then(|f| self.vocabulary.get(&f));
         writeln!(out, "next  {}", display(next.map(String::as_str)))
@@ -176,12 +196,24 @@ impl Session {
                 )
             })?;
             let code = encode(seed, word);
-            self.check_word(code, word)?;
-            self.memory.teach(&events, code).map_err(io::Error::other)?;
+            Self::check_word(&self.vocabulary, code, word)?;
+            match &mut self.memory {
+                Memory::Fixed(n) => n.teach(&events, code),
+                Memory::Growing(n) => n.teach(&events, code),
+            }
+            .map_err(io::Error::other)?;
             self.vocabulary
                 .entry(code)
                 .or_insert_with(|| word.to_owned());
-            writeln!(out, "learned")?;
+            match &self.memory {
+                Memory::Fixed(_) => writeln!(out, "learned")?,
+                Memory::Growing(n) => writeln!(
+                    out,
+                    "learned · {} context cells · {} recycled so far",
+                    n.recruited(),
+                    n.recycled()
+                )?,
+            }
         }
         Ok(())
     }
@@ -189,20 +221,29 @@ impl Session {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = Args::parse();
-    if let Some(Command::Eval { seeds, json }) = args.command {
-        return eval::run(args.seed, seeds, json);
-    }
-    if let Some(Command::Structure { seeds, json }) = args.command {
-        return eval::structure::run(args.seed, seeds, json);
-    }
-    if let Some(Command::Layout { seeds, json }) = args.command {
-        return eval::layout::run(args.seed, seeds, json);
-    }
-    if let Some(Command::Scale { seeds, json }) = args.command {
-        return eval::scale::run(args.seed, seeds, json);
-    }
     let listen = matches!(args.command, Some(Command::Listen));
-    let mut session = Session::default();
+    let memory = match args.command {
+        Some(Command::Eval { seeds, json }) => return eval::run(args.seed, seeds, json),
+        Some(Command::Structure { seeds, json }) => {
+            return eval::structure::run(args.seed, seeds, json)
+        }
+        Some(Command::Layout { seeds, json }) => return eval::layout::run(args.seed, seeds, json),
+        Some(Command::Scale { seeds, json }) => return eval::scale::run(args.seed, seeds, json),
+        Some(Command::Grow { limit, prune }) => {
+            let policy = if prune {
+                Recycling::OldestLeaf
+            } else {
+                Recycling::Never
+            };
+            Memory::Growing(GrowingMemory::new(limit, policy)?)
+        }
+        None | Some(Command::Listen) => Memory::default(),
+    };
+    let mut session = Session {
+        memory,
+        vocabulary: BTreeMap::new(),
+        pending: None,
+    };
     let stdin = io::stdin();
     let tty = stdin.is_terminal();
     let mut out = io::stdout().lock();
@@ -284,6 +325,35 @@ mod tests {
     }
 
     #[test]
+    fn eviction_requires_opt_in_and_cannot_answer_from_the_vocabulary() {
+        for policy in [Recycling::Never, Recycling::OldestLeaf] {
+            let mut session = Session {
+                memory: Memory::Growing(GrowingMemory::new(ACTIVE, policy).unwrap()),
+                vocabulary: BTreeMap::new(),
+                pending: None,
+            };
+            let mut output = Vec::new();
+            session.line(42, "aa bb => old", &mut output).unwrap();
+            assert_eq!(session.present(42, "aa bb"), Some("old"));
+            let result = session.line(42, "cc bb => new", &mut output);
+            if policy == Recycling::Never {
+                assert!(result.is_err());
+                assert_eq!(session.present(42, "aa bb"), Some("old"));
+                assert_eq!(session.present(42, "cc bb"), None);
+                assert_eq!(session.vocabulary.len(), 1);
+            } else {
+                result.unwrap();
+                assert_eq!(session.present(42, "aa bb"), None);
+                assert_eq!(session.present(42, "cc bb"), Some("new"));
+                assert_eq!(session.vocabulary.len(), 2);
+                assert!(String::from_utf8(output)
+                    .unwrap()
+                    .ends_with("20 recycled so far\n"));
+            }
+        }
+    }
+
+    #[test]
     fn silence_is_distinct_from_a_literal_question_mark() {
         assert_eq!(display(None), "?");
         assert_eq!(display(Some("?")), "\"?\"");
@@ -296,7 +366,7 @@ mod tests {
         session.present(2, "x y");
         assert!(session.line(2, "=> x y", &mut io::sink()).is_err());
         assert!(session.line(2, "=> x", &mut io::sink()).is_err());
-        assert_eq!(session.memory.recruited(), 0);
+        assert!(matches!(session.memory, Memory::Fixed(ref n) if n.recruited() == 0));
         assert!(session.vocabulary.is_empty());
     }
 }

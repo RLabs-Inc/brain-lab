@@ -1,5 +1,18 @@
 # Can the circuit put new cells where they are needed?
 
+## Watch the network forget
+
+In this branch, run the [five-line lesson](../examples/recycle.txt) twice. Both runs use a shared pool and the same 180-channel encoder. The first has room for both memories. The second has room for just one full population and permission to recycle.
+
+```sh
+cargo run --quiet --locked --no-default-features -p brain-lab --example sequence -- grow --limit 40 < examples/recycle.txt
+target/debug/examples/sequence grow --limit 20 --prune < examples/recycle.txt
+```
+
+On the last two queries, the first run answers `"old"` and `"new"`. The second returns `?` and `"new"`. Both words are still in the decoding vocabulary. Only firing cells can elicit them. The numbers after each lesson give current context cells and cumulative reassignments.
+
+For interactive teaching, run `target/debug/examples/sequence grow`. A bare phrase only predicts. Add `=> word` to give feedback after the guess. The limit defaults to 1,440 context cells plus 180 onset cells. Recycling is off unless you supply `--prune`. A failed lesson rolls back. The interactive prompt lets you keep querying after that error. Piped input stops on the error. Exiting discards the model.
+
 ## Design before measurement
 
 The [size sweep](sequence-scaling.md) found a capacity bottleneck under a common ending. Test a pool shared by the 180 sensory channels in place of uniform reservation. Allow each channel to recruit context cells as it learns. Keep the activity code, activation threshold, feedback, output synapses and turn boundaries identical. This is programmed structural plasticity in an event-driven model. It does not model biological cell division.
