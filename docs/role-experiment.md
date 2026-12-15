@@ -38,3 +38,16 @@ A host-side buffer provides the three-observation window. The experiment cannot 
 Use the same readout on exact token identities and on the input and middle spike traces. Match the raw input stream across spiking runs. Compare against removing all connections except the sensory projection, removing teaching, permuting the teaching signal, and removing order. All variants use the same test groups. Record behavior when the learned readout receives no spikes.
 
 A positive result for role assignment needs paired transfer above the corrupted and untrained controls and correct behavior under reversed supervision. A claim that the spiking network adds value additionally requires an advantage over direct tokens and input traces. A claim about feedback additionally requires improvement over the sensory-only network. Report failures and variation across seeds. This small experiment is exploratory.
+
+## Development runs and replication plan
+
+In the debug build on an Apple M1 Max, seeds 42–44 scored 192/192 pairs with direct words, 191 with input traces, 186 with middle traces and 186 with the sensory projection alone. The unordered control got zero. Recording both input and middle activity during a single presentation reproduced all counts from separate presentations.
+
+For a repeat with the same scorer, generator, network, thresholds and split at [99da252](https://github.com/RLabs-Inc/brain-lab/commit/99da252), use seeds **1501 through 1510**. Keep the results separate. Compare each seed's paired count against the controls above. A tie with the simpler method gives no evidence of an advantage. This checks variation across new symbol assignments and networks within one artificial task. It cannot measure transfer to other languages.
+
+```sh
+cargo build --locked -p brain-lab
+target/debug/brain-lab role-eval --spiking --seed 1501 --seeds 10 --json
+```
+
+Omit `--spiking` to run the word and unordered comparisons on Linux or macOS.
