@@ -35,3 +35,26 @@ The first run exposed a capacity refusal in the previous recurrent circuit. Keep
 On seeds 42–44 the new circuit generated 1,440/1,440 exact held-out replies across both teachers, including stop. All 360 groups passed. Single delays, frozen, shuffled, last-only, recurrent and prefix lookup scored zero groups. **The whole-symbol conditional table tied the circuit**. On the same prompts with one unknown first name there were 720 partial replies. A new cue gave silence, but reordering the middle events or inserting one unknown event each elicited 1,440/1,440 responses. The circuit only got 683/1,728 complete replies on the first encounter before training on that line. Proceed unchanged to the reserved worlds.
 
 The shuffled control scores its online responses against the observed stream and its frozen replay against the intended teacher. The last-only control reads only the most recent event after training on entire histories. Report its online numbers as restricted forecasts with full-history updates. A stop alone on an unsupported prompt counts as an answer. A silent response after emitting any words counts as partial.
+
+## Reserved results
+
+All 16 independent worlds used identical counts per condition. Items within a world share conventions and observations. The two teachers are paired. A group contains two prompt directions scored under both teachers. Online replies were generated *before* learning each line. Frozen replay came after the entire stream.
+
+| Method | Online exact /9,216 | Frozen replay /9,216 | Held out /7,680 | Groups /1,920 |
+| --- | ---: | ---: | ---: | ---: |
+| Delayed pairs | 3,829 | 9,216 | 7,680 | 1,920 |
+| Single delays | 18 | 0 | 0 | 0 |
+| Last event at readout | 0 | 0 | 0 | 0 |
+| Frozen | — | 0 | 0 | 0 |
+| Replies shuffled within cue | 5 | 3 | 0 | 0 |
+| Previous recurrent circuit | 0 | 4,708 | 0 | 0 |
+| Latest full prefix | 0 | 9,216 | 0 | 0 |
+| Conditional table | 3,829 | 9,216 | 7,680 | 1,920 |
+
+The circuit completed both orientations under opposite conventions for every held-out group. All 7,680 additional probes with an unfamiliar leading symbol were also correct. The previous recurrent circuit refused 24,130 individual updates. A full-prefix table remembered every line yet also failed to recombine. Capacity alone cannot explain that result.
+
+**Transfer passed. Reliability failed.** Of 7,680 probes per change, the new circuit produced 3,840 partial replies to an unfamiliar first entity and stayed silent on every unknown cue. Swapping the middle two events produced 1,920 finished and 5,760 partial replies. Inserting an unknown event produced 3,840 finished and 3,840 partial replies. The conditional table matched all of these totals. Both can respond to fragments of an unsupported prompt.
+
+**Real-time performance is lower.** During training, 42,022 of 78,336 individual events were forecast correctly, 11,262 incorrectly and 25,052 with silence. Before observation of each new line the circuit produced 3,829 exact free generations, 2,502 wrong finished replies, 1,152 partial replies and 1,733 silences. No complete replies were credited for merely predicting one word. Each trained model recruited 3,299 cells with 2,375,280 bytes of signed motor weights alone. Allocation overhead, detector contacts, temporary state and any text vocabulary cost extra.
+
+The [per-seed report](results/continuation.jsonl) compares the [circuit](../crates/brain-core/src/sequence/delay.rs), [controls](../crates/brain-lab/examples/sequence/eval/continuation/baselines.rs) and [teacher](../crates/brain-lab/examples/sequence/eval/continuation.rs). The index stores exact one- and two-event sensory patterns at given delays. It is real associative storage. The whole-symbol control counts competing next words for the same predictors and takes the strongest positive majority margin. **There is no evidence of a neural advantage here.** There is evidence that pairing earlier events supports novel combinations under these particular conditions.
