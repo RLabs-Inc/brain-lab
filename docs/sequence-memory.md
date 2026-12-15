@@ -59,3 +59,7 @@ The full network passed both directions on 160/160 ring pairs and all 32 edits. 
 ## Follow-up test before implementing online listening
 
 Can the same circuit learn while seeing one frame at a time, without replaying the turn? Use each actual next event as the teaching signal. Make a prediction before receiving that event. Give the model a fresh state at the start of each line. Leave its weights intact. Compare the first and second presentation of the same stream and count behavior after a changed continuation. Exercise an alternation where the previous continuation is systematically wrong. Keep these checks separate from the explicit-outcome benchmark above.
+
+### Streaming comparison
+
+Use fresh worlds 92001–92032. On each of the same 22 lesson types per world, feed the prompt events and outcome as one continuous line. The learner sees no special marker before the final observation. Reset transient activity between lines. Score the 68 prompt events (including 22 unprompted starts) separately from the 22 final observations and also report their sum. First pass is online. On a second pass, freeze learning and score every event again. Probe the 12 withheld orders without feedback. Compare with explicit latest-observation storage keyed by the entire nonempty prefix, only the last word, and a frozen circuit. Then present the same first ring edge with alternating outcomes four times in a row, starting with a change. Count each prior forecast as issued.
