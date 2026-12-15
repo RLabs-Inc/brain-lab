@@ -34,3 +34,5 @@ The learned choice of which source gets the extra count mattered. Merely adding 
 On the original background task, selected credit got 7,974/9,216 online complete replies and 7,680/7,680 frozen held-out replies. All 122,880 repeated retention checks in the separate-introduction experiment succeeded. Both uniform and selected credit got all 6,144 pair probes involving separately introduced names in these new worlds. Comparing different seed sets would give a misleading impression about that improvement.
 
 **Refusal still failed.** Selected credit produced 1,024 responses to an unknown name, 1,056 to an unknown cue and 2,048 to a malformed order, each out of 2,048. These probes come from the separately taught copies. Crediting the right input during teaching does not establish that the prompt makes sense.
+
+[Try the live circuit](relay.md#try-the-experiment) or continue to the [variable-length test](relay-forms.md).

@@ -1,6 +1,6 @@
 # Can the circuit finish a sentence it has never heard?
 
-The new CPU experiment learned to generate short replies, including the end signal, for combinations absent from its lessons. An explicit conditional frequency table matched it. The independent [follow-up](continuation-support.md) tests when the circuit should stay silent and whether a single new lesson can change what it says.
+The new CPU experiment learned to generate short replies, including the end signal, for combinations absent from its lessons. An explicit conditional frequency table matched it. The independent [follow-up](continuation-support.md) tests when the circuit should stay silent and whether a single new lesson can change what it says. The [relay](relay.md) tests moving a new name between roles.
 
 ## Try a new name
 
@@ -129,4 +129,4 @@ cargo test --locked -p brain-core sequence::delay
 cargo test --locked --no-default-features -p brain-lab --example sequence
 ```
 
-The [support and exposure study](continuation-support.md) uses separate worlds for the follow-up. Run `python3 scripts/check-sequence.py` to compare all nine CPU reports to their recorded results.
+The [support and exposure study](continuation-support.md) uses separate worlds for the follow-up. Run `python3 scripts/check-sequence.py` to compare all thirteen CPU reports to their recorded results.

@@ -37,3 +37,5 @@ On seeds 42–44, timing credit scored 88/96 when both position and delay change
 **Both criteria failed.** Moving both absolute position and delay gave 88.3% and new orders of the pair gave 85.7%. Neither cleared 90%. The worst world scored 9/32 on both-moved probes, illustrating how much the samples within each world depend on shared experience. On ordinary background lines the circuit completed 7,353/9,216 replies before teaching.
 
 The extra leading event left most continuations intact. Inserting the very same event just before Q gave 2,706 wrong completed replies and 1,390 fragments in 4,096 individual generations. There were no correct answers. The tests expose sensitivity to when an input arrives. They cannot establish whether varied practice could teach both versions.
+
+The [follow-up experiment](relay-practice.md) tests practice with familiar names only. [Return to the interactive example](relay.md#try-the-experiment).

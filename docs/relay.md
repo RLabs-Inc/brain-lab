@@ -1,5 +1,86 @@
 # Can a word change places after one lesson?
 
+**A word can move between two roles after a single lesson in this small language.** The result weakens when the spacing changes. A counting model with the same assumptions matched the circuit. This experiment runs separately from normal chat.
+
+| Question | Experiment | Main result |
+| --- | --- | --- |
+| Can separately taught names change position? | [Cross-position test](#reserved-results) | 1,016/1,024 role reversals |
+| What if both names are new in the same sentence? | [Timing credit](relay-credit.md) | 448/448 new pair orders with timing credit, 0/448 without it |
+| Does this extend to four different sentence shapes? | [Moving names in time](relay-forms.md) | 452/512 when both position and delay changed, below the 90% criterion |
+| Can practice on familiar words repair an unexpected insertion? | [Practice and forgetting](relay-practice.md) | Partial gains with paired control cells, accompanied by losses on the original forms |
+
+Each headline score requires a complete reply under two teaching conventions and two assignments of the new words. Rows use separate experiments and seed ranges. The rest of this page follows the signal through the circuit and records the original test.
+
+## Try the experiment
+
+From the `research/sequence-memory` branch run the [demonstration](../examples/relay.txt).
+
+```sh
+cargo run --quiet --locked --no-default-features -p brain-lab --example sequence -- relay --timing-credit < examples/relay.txt
+```
+
+The first sixteen lines teach two conventions using four people. In this artificial language `calls` keeps the color order and `hears` reverses it. Those conventions appear only in the lessons. Then two new names and two new colors appear together once. Here is an excerpt with the inputs and actual outputs interleaved. A line starting with `>` requests a continuation without teaching. A plain line teaches one event at a time, including the end of the line. The question mark is an ordinary token.
+
+```text
+> nova calls zia ?
+[silent]
+nova calls zia ? green meets silver
+before feedback · 3 right · 2 wrong · 3 silent · 94 cells
+> zia calls nova ?
+"silver" "meets" "green" [end]
+> mira calls nova ?
+"red" "meets" "green" [end]
+```
+
+The demonstration also contains a failure. For `nova calls mira ?` the model gives `"green" "meets" [silent]`. It cannot finish the answer. With only the [shorter, single-cue lesson](../examples/relay-single.txt) the reversed pair elicits silence.
+
+### Change what the teacher says
+
+```sh
+sed 's/green meets silver/silver meets green/' examples/relay.txt | target/debug/examples/sequence relay --timing-credit
+target/debug/examples/sequence relay < examples/relay.txt
+target/debug/examples/sequence relay --timing-credit < examples/relay-single.txt
+```
+
+In the first run the reversed query now produces `"green" "meets" "silver" [end]`. The second run removes the extra credit. The third tests the smaller example. These hand-written examples are separate from the scored worlds.
+
+For an interactive session, type `target/debug/examples/sequence relay --timing-credit`. To begin with the full lesson and continue it, use `cat examples/relay.txt - | target/debug/examples/sequence relay --timing-credit`. Press Ctrl-D to discard the session. The optional `--pairs` flag adds the larger timing layer studied in [practice](relay-practice.md). No model is downloaded or saved.
+
+## What changes, and who supplies it?
+
+```mermaid
+flowchart TD
+  A[Most recent 12 events] --> B[Delay detectors]
+  A --> C[Association shared across positions]
+  B --> D[Direct output votes]
+  B --> E[Learned votes for an earlier delay]
+  E --> F[Project the selected earlier event]
+  C --> F
+  D --> G[Motor competition]
+  F --> G
+  G --> H[Output pattern or silence]
+  H -->|Generation only| A
+  I[Actual next event] -->|After prediction| B
+  I -->|After prediction| C
+  E -.->|Optional extra credit| C
+```
+
+- **Host.** The [text interface](../crates/brain-lab/examples/sequence/speak.rs) supplies whitespace splitting, case sensitivity, a seeded 20-spike pattern per word, line boundaries, one reserved end pattern and the time to start generating. It buffers the current line and keeps an exact decoding vocabulary. The model can read only the latest 12 earlier patterns. Generation recirculates its own predictions for at most 12 events. The display distinguishes an end vote, a fragment followed by silence, an undecodable pattern and hitting the cap.
+- **Associations.** The [relay](../crates/brain-core/src/sequence/delay/relay.rs) recruits a population per exact observed frame. It remembers exposure counts and directed connections to subsequent frames. Each distinct prior population receives one update per observed event. For a source, a target competes using squared link count divided by the target's exposure count. A tie has no winner. A complete frame acts as a symbol here. The learned connections can store a real dictionary of associations.
+- **Timing.** A detector stores a pattern at a particular delay. With `--pairs`, additional detectors require two earlier patterns at two particular delays. Every active detector has 180 signed motor weights and 12 signed delay weights. Direct motor votes use the [previous positive-weight rule](continuation.md). A gate learns which earlier delay already predicted the observed event through the associations. Matching votes gain one, the others lose one. All votes are computed using the state before updating the associations.
+- **Competition and feedback.** The strongest positive direct or routed vote wins. Conflicting ties and unavailable winning projections remain silent. With `--timing-credit`, a unique winning delay stronger than the direct votes marks its source for one extra count when the actual event arrives. That source can be selected before its new translation is known. This applies on every step. The circuit has no signal identifying names or answer positions.
+- **What the simulation leaves out.** Exact activation is indexed by sparse sensory codes. Control cells, association counts and the host vocabulary grow with experience. There is no voltage integration, external language model, grammar parser, automatic correction policy or human-designed answer list in the learner. The model structure and learning rules remain engineered. The [teacher](../crates/brain-lab/examples/sequence/eval/continuation/relay.rs) and [reference methods](../crates/brain-lab/examples/sequence/eval/continuation/relay/models.rs) live outside inference.
+
+## Reproduce all four studies
+
+```sh
+python3 scripts/check-sequence.py --group relay
+cargo test --locked -p brain-core sequence::delay::relay
+cargo test --locked --no-default-features -p brain-lab --example sequence
+```
+
+To print a single world, run `target/debug/examples/sequence relay-eval --seed 101001`. The follow-up commands are `credit`, `forms` and `practice`. Append `--seeds 16 --json` and choose the corresponding starting seed to regenerate each full report.
+
 ## Plan before implementation
 
 The previous [one-example experiment](continuation-support.md) learned a new association in a familiar role and usually lost it when the word changed position. Test whether the circuit can share a sensory association across delays while separately learning **when** to use it. Keep the same 12-event window, randomized 20-of-180 spike codes and one-step feedback. The learner sees each complete line as one stream. It has no prompt delimiter semantics, supplied roles, answer positions, reference translation, future events or stored sentences.
@@ -8,7 +89,7 @@ The previous [one-example experiment](continuation-support.md) learned a new ass
 
 Recruit exact detectors for observed spike populations. A source that fired in the recent window adds one contact count to the newly observed population, independently of its delay. For each active source let targets compete by squared co-occurrence count divided by the target's total exposure. This discounts common outputs. A tied maximum activates nothing. Also learn ordinary direct motor contacts on each single delay detector.
 
-Each such detector may excite any of the 12 delays. Before changing the associations, check which sources would have activated the observed population. Reinforce those delay connections and depress the others. During generation, positive delay votes open the corresponding source's learned projection. Direct and routed votes compete. Conflicting ties are silent. This is a **programmed factorization** of timing and event identity. The association rule, exact detection, delay range and competition are supplied. No particular meaning or word order is supplied. A detector for a complete frame can act as a discrete symbol. Compare with explicit counts.
+Each such detector may excite any of the 12 delays. Before changing the associations, check which sources would have activated the observed population. Reinforce those delay connections and depress the others. During generation, positive delay votes open the corresponding source's learned projection. Direct and routed votes compete. Conflicting ties are silent. This is a **programmed factorization** of timing and event identity. The association rule, exact detection, delay range and competition are supplied. No particular meaning or word order is supplied. A detector for a complete frame can act as a discrete symbol. A learned delay is a distance measured back from the next prediction, so changing word order can change which connections are eligible. Compare with explicit counts.
 
 ### Paired test
 

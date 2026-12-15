@@ -1,6 +1,6 @@
 # How a turn becomes a memory
 
-This describes `chat`. For the separate CPU experiment with recurrent activity, shared growth and optional pruning, see [where the cells sit](sequence-memory.md#where-the-cells-sit). The [next-event experiment](continuation.md) has its own interactive command and generates words from learned delayed associations. The [learning inventory](learning-claims.md) covers the other experiments. Neither the [small spiking circuit](circuit.md) nor the [learned word roles](role-experiment.md) currently supplies chat answers.
+This describes `chat`. For the separate CPU experiment with recurrent activity, shared growth and optional pruning, see [where the cells sit](sequence-memory.md#where-the-cells-sit). The [next-event experiment](continuation.md) has its own interactive command and generates words from learned delayed associations. The [experimental relay](relay.md) separates a learned association from the timing of its use. The [learning inventory](learning-claims.md) covers the other experiments. Neither the [small spiking circuit](circuit.md) nor the [learned word roles](role-experiment.md) currently supplies chat answers.
 
 Consider two statements and a question.
 

@@ -13,3 +13,26 @@ Before and after practice test each new name with a familiar partner in both pos
 ## Development
 
 On seeds 42–44 the original relay got 45/48 single-name probes before extra practice and 0/48 in either form after practice with the insertion. The paired variant began with 23/48 and ended with 16/48 in each form. On inserted pair probes it got 6/21 after practice. Extra temporal contacts did not uniformly improve performance. Proceed with the same arms and fresh seeds. Inspect the loss of previously correct original probes separately from gains on new ones.
+
+## Results
+
+[Measurements](results/relay-practice.jsonl) across 104001–104016. Every row uses copies of the same trained circuit within a world. We tested 16 combinations of one new name with a familiar partner per world and seven additional orders of the two new names. A hit must pass both convention and label changes. “Lost” counts previously correct original combinations across both categories that no longer pass. The same queries are repeated on the three copies. They do not constitute independent samples.
+
+| Control cells | Additional teaching | One new name, original form /256 | One new name, extra event /256 | Two new names, original form /112 | Two new names, extra event /112 | Lost |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Single | Before | 200 | 0 | 83 | 0 | — |
+| Single | Repeat original | 200 | 0 | 83 | 0 | 0 |
+| Single | Insertion | 0 | 0 | 0 | 0 | 283 |
+| Single | Insertion, shuffled | 0 | 0 | 0 | 0 | 283 |
+| Paired | Before | 162 | 0 | 64 | 0 | — |
+| Paired | Repeat original | 162 | 0 | 64 | 0 | 0 |
+| Paired | Insertion | 136 | 126 | 58 | 54 | 55 |
+| Paired | Insertion, shuffled | 136 | 0 | 58 | 0 | 55 |
+
+**No arm passed.** Practice with the insertion destroyed all 283 previously correct original probes in the single-delay condition. With paired control cells, correct teaching helped with the insertion while shuffled teaching failed. The larger model still lost 55 of 226 earlier successes. It gained 23 previously missed original probes, so the net drop of 32 understates forgetting. The paired model with shifted credit scored zero on every transfer category, before and after practice.
+
+Costs differed. Before the extra stream, the first copy in each world averaged 298 recruited populations and detectors for single control and about 6,210 for paired control. This experiment does not hold the cell budget constant. More cells alone did not resolve the conflict. While learning the shifted stream, across all copies the single-delay model finished 0/18,432 ordinary practice replies correctly before feedback. Paired control finished 5,626/18,432. These practice lines concern familiar names. The transfer scores above are for names absent from all practice lines.
+
+The [evaluator](../crates/brain-lab/examples/sequence/eval/continuation/relay/forms/practice.rs) measures lost answers explicitly. The [circuit](../crates/brain-core/src/sequence/delay/relay.rs) has no special path for the extra symbol. This is a reason to study how timing is learned and preserved. A line containing an extra word can still be misread after extensive exposure.
+
+[Back to the demonstration and reproduction commands](relay.md#try-the-experiment)
