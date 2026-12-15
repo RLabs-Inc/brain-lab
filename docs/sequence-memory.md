@@ -1,5 +1,56 @@
 # Can a circuit recognize a whole sequence?
 
+This is an experimental CPU alternative to the [older circuit](circuit.md). It lives on the `research/sequence-memory` branch. It runs separately from chat and from the scene experiment. No checkpoint or network service is needed.
+
+## Try it
+
+Within this branch, run
+
+```sh
+cargo run --locked --no-default-features -p brain-lab --example sequence -- listen
+```
+
+Type arbitrary lines. The left column shows each prediction made before the corresponding word on the right was revealed. A bare `?` means no decoded prediction. Actual words are quoted. Each new line starts a new context. Every observed transition teaches, even during a correction. The final line of each reply is the forecast for what might come next. Nothing persists on exit.
+
+```text
+> mira plays drums
+           ?  →  "mira"
+           ?  →  "plays"
+           ?  →  "drums"
+next  ?
+> mira plays
+           ?  →  "mira"
+     "plays"  →  "plays"
+next  "drums"
+```
+
+[Replay this lesson with a second name and a correction](../examples/listen.txt), or use the explicit teaching mode when a question must leave the weights alone.
+
+```sh
+target/debug/examples/sequence listen < examples/listen.txt
+target/debug/examples/sequence < examples/sequence.txt
+target/debug/examples/sequence eval --seed 91001 --seeds 32 --json
+cargo test --locked --no-default-features -p brain-lab --example sequence
+cargo test --locked -p brain-core sequence::
+```
+
+Without `listen`, a bare phrase makes a read-only prediction. A following `=> word` supplies the outcome. The phrase and outcome may share a line. In that case the prediction still comes first.
+
+## What we gave the system
+
+| Programmed by us | Learned during interaction |
+| --- | --- |
+| Case-sensitive whitespace tokenization and line boundaries | Which previous firing populations excite individual context cells |
+| A seeded random pattern for each word, shared by sensory and motor channels | Which motor contacts are active on the cells responding to a prefix |
+| The width, thresholds, one-event delay, competition, recruitment policy and correction rule | Which words the host has seen and can render from exact motor patterns |
+| Latest-observation updates and refusal on incomplete output | Which particular continuation is produced after a sequence |
+
+The [learner](../crates/brain-core/src/sequence.rs) is an event-driven threshold circuit with binary connectivity. It does not simulate physical membrane time, reward chemistry or free-running language generation. Active cells receive a fixed sparse set of incoming contacts at recruitment. Assigning the observed output as binary outgoing contacts is direct supervision. The organization resembles a tree of shared prefixes. It is a form of memory, even without explicit sequence keys.
+
+The [host](../crates/brain-lab/examples/sequence/main.rs) reads a line, supplies frames one at a time and retains a decoding vocabulary. Only the explicit teaching mode saves the current turn for replay when an outcome arrives. The listener uses the prior population alone and updates once per word. The host vocabulary can grow. The circuit has fixed storage. A session has no automatic way to tell a change of mind from a second equally valid answer.
+
+The [evaluator](../crates/brain-lab/examples/sequence/eval.rs) receives predictions as raw channels and contains the protocol, synthetic worlds, answer keys and explicit lookup comparisons. It cannot fall back to the text vocabulary. The size and coincidence thresholds are design choices inherited from the earlier pulse width and an allowance for missing spikes. No biological calibration or optimization is claimed.
+
 ## Protocol before measurement
 
 The [previous circuit](circuit.md) often accepted a new start followed by a familiar ending. Even recognizing every individual symbol would miss an unfamiliar ordering of familiar symbols. The aim here is to learn arbitrary associations online, correct one, and withhold a response when there is insufficient evidence for **the sequence**. An exact ordered lookup table is a strong baseline. Success here would be associative memory, a prerequisite for some dialogue tasks. It would say little about learning the meaning of words.
@@ -44,7 +95,7 @@ Numbers are totals from the [raw counts per seed](results/sequence.jsonl). A hit
 | Shuffled observations | 13 | 0 | 24 | 24 | 22 |
 | Recurrent input disconnected | 0 | 0 | 0 | 0 | 0 |
 
-The full network passed both directions on 160/160 ring pairs and all 32 edits. No replies on the untaught diagonals (320), repetitions (160), new starts (320), new endings (320), wholly new pairs (320), insertions (384) or deletions (384). All three pulse positions of an adjacent pair in the four-event test are covered in both splits. Only the full ordering is new. The twelve four-event orders within a world are correlated. The disconnected arm removes recurrent contacts after teaching and stays disconnected, so its edit score is unavailable.
+The full network passed both directions on 160/160 ring pairs and all 32 edits. No replies on the untaught diagonals (320), repetitions (160), new starts (320), new endings (320), wholly new pairs (320), insertions (384) or deletions (384). All three possible positions of an adjacent pair in the four-event test are covered in both splits. Only the full ordering is new. The twelve four-event orders within a world are correlated. The disconnected arm removes recurrent contacts after teaching and stays disconnected, so its edit score is unavailable.
 
 **The memory passed the ordering test.** We explicitly supplied a mechanism for distinguishing prefixes. The learned part is the particular connectivity and sensory output driven by experience. No model learned a general language rule. The shuffled model kept input familiarity but rarely retrieved the right value. This separates recognizing an experience from learning what followed it.
 
@@ -63,3 +114,24 @@ Can the same circuit learn while seeing one frame at a time, without replaying t
 ### Streaming comparison
 
 Use fresh worlds 92001–92032. On each of the same 22 lesson types per world, feed the prompt events and outcome as one continuous line. The learner sees no special marker before the final observation. Reset transient activity between lines. Score the 68 prompt events (including 22 unprompted starts) separately from the 22 final observations and also report their sum. First pass is online. On a second pass, freeze learning and score every event again. Probe the 12 withheld orders without feedback. Compare with explicit latest-observation storage keyed by the entire nonempty prefix, only the last word, and a frozen circuit. Then present the same first ring edge with alternating outcomes four times in a row, starting with a change. Count each prior forecast as issued.
+
+### What happened when every word counted?
+
+Run the [one-event-at-a-time test](../crates/brain-lab/examples/sequence/eval/streaming.rs) with
+
+```sh
+cargo test --locked --no-default-features -p brain-lab --example sequence next_event_forecasts -- --nocapture
+```
+
+The learner has no indication that the last word is special. Each pass has 2,880 events, consisting of 2,176 prompt words including turn starts, then 704 outcomes distributed across 704 lines. Scores include all misses and abstentions.
+
+| Model | First pass /2,880 | Frozen replay /2,880 | Prompt replay /2,176 | Final word replay /704 | Replies on withheld orders /384 ↓ |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Recurrent | 0 | 1,598 | 894 | 704 | 0 |
+| Exact prefix table | 0 | 1,760 | 1,056 | 704 | 0 |
+| Last word table | 203 | 480 | 365 | 115 | 384 |
+| No learning | 0 | 0 | 0 | 0 | 0 |
+
+The first pass gave the circuit **zero correct predictions**, 236 wrong ones and 2,644 refusals. During replay it got every final outcome right, yet only 55.5% of all words. Each exact prefix in the first pass has a different continuation whenever it repeats. The last-word comparison can score early hits by ignoring that context. The prefix table did best on replay. In the alternating continuation test the three adaptive systems all predicted the prior value on every trial, giving **0/128**. These negative results are part of the experiment.
+
+The next problem is learning when a continuation is predictable. A useful improvement would reduce mistakes on ambiguous prefixes while preserving distinct associations and adapting to a genuine correction. Test that with outcomes that sometimes repeat, sometimes alternate and sometimes change permanently. Hold the generator outside inference. Measure predictions made before observation and compare with empirical frequencies for the same prefixes.

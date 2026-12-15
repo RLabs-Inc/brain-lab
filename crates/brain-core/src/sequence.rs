@@ -175,33 +175,72 @@ impl SequenceMemory {
             ));
         }
         let mut previous = None;
-        let mut recruited: Vec<usize> = Vec::new();
+        let mut recruited = Vec::new();
         for &event in events {
-            let firing = self.select(previous, event, true);
-            if firing.0[THRESHOLD - 1] == NONE {
-                for id in recruited {
-                    self.cells[id].incoming = Population::EMPTY;
-                }
-                return Err(BrainError::Task(
-                    "Insufficient unambiguous context cells. Lesson rolled back.".into(),
-                ));
-            }
-            if let Some(recent) = previous {
-                for id in firing.fired() {
-                    let cell = &mut self.cells[id];
-                    if cell.incoming == Population::EMPTY {
-                        cell.incoming = recent;
-                        recruited.push(id);
+            match self.recruit(previous, event, |id, old| recruited.push((id, old))) {
+                Ok(firing) => previous = Some(firing),
+                Err(error) => {
+                    for (id, old) in recruited {
+                        self.cells[id] = old;
                     }
+                    return Err(error);
                 }
             }
-            previous = Some(firing);
         }
-        let axon = Axon::connect(observed);
-        for id in previous.expect("nonempty lesson").fired() {
+        self.bind(previous.expect("nonempty lesson"), observed);
+        Ok(())
+    }
+
+    /// Learn from the actual next event without any replay. The caller
+    /// obtains the forecast through response() BEFORE revealing this event.
+    /// Commits a single transition. Earlier observations remain on error.
+    pub fn observe(&mut self, state: &mut State, event: Frame) -> Result<()> {
+        let next = self.recruit(state.0, event, |_, _| {})?;
+        if let Some(recent) = state.0 {
+            self.bind(recent, event);
+        }
+        state.0 = Some(next);
+        Ok(())
+    }
+
+    fn bind(&mut self, firing: Population, event: Frame) {
+        let axon = Axon::connect(event);
+        for id in firing.fired() {
             self.cells[id].outgoing = axon;
         }
-        Ok(())
+    }
+
+    fn recruit(
+        &mut self,
+        previous: Option<Population>,
+        event: Frame,
+        mut save: impl FnMut(usize, Cell),
+    ) -> Result<Population> {
+        if previous.is_some_and(|p| p.0[THRESHOLD - 1] == NONE) {
+            return Err(BrainError::Task(
+                "Cannot learn from a silent prefix. Start a fresh turn.".into(),
+            ));
+        }
+        let firing = self.select(previous, event, true);
+        if firing.0[THRESHOLD - 1] == NONE {
+            return Err(BrainError::Task(
+                "Insufficient unambiguous context cells. Update refused.".into(),
+            ));
+        }
+        if let Some(recent) = previous {
+            for id in firing.fired() {
+                let cell = &mut self.cells[id];
+                if cell.incoming == Population::EMPTY {
+                    save(id, *cell);
+                    // A disconnected cell may still have old motor contacts.
+                    *cell = Cell {
+                        incoming: recent,
+                        outgoing: Axon::default(),
+                    };
+                }
+            }
+        }
+        Ok(firing)
     }
 
     /// Intervention for causal tests. Leave motor synapses untouched.
@@ -320,6 +359,41 @@ mod tests {
         let snapshot = n.clone();
         assert!(n.teach(&[a, c, b], x).is_err());
         assert!(snapshot == n);
+        Ok(())
+    }
+
+    #[test]
+    fn online_prediction_precedes_observation_and_exposes_ambiguity() -> Result<()> {
+        let mut n = SequenceMemory::default();
+        let [a, b, c, d] = [0, 40, 80, 120].map(code);
+        let mut hear = |line: &[Frame]| -> Result<Vec<Option<Frame>>> {
+            let mut forecasts = Vec::new();
+            let mut state = State::default();
+            for &event in line {
+                forecasts.push(n.response(&state));
+                n.observe(&mut state, event)?;
+            }
+            Ok(forecasts)
+        };
+        assert_eq!(hear(&[a, b, c])?, [None, None, None]);
+        assert_eq!(hear(&[a, b, c])?, [None, Some(b), Some(c)]);
+        for (prior, actual) in [(c, d), (d, c), (c, d), (d, c)] {
+            assert_eq!(hear(&[a, b, actual])?[2], Some(prior));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_recruited_cell_does_not_reuse_a_disconnected_answer() -> Result<()> {
+        let mut n = SequenceMemory::default();
+        let [a, b, c, x] = [0, 40, 80, 120].map(code);
+        n.teach(&[a, b], x)?;
+        n.disconnect_recurrent();
+        let mut state = State::default();
+        n.observe(&mut state, c)?;
+        n.observe(&mut state, b)?;
+        assert_eq!(n.response(&state), None);
+        assert_eq!(n.predict(&[c]), Some(b));
         Ok(())
     }
 

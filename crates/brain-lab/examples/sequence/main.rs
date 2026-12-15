@@ -25,6 +25,8 @@ struct Args {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Learn one word at a time from plain lines and show prior forecasts
+    Listen,
     /// Compare trained, disabled and explicit storage on identical examples
     Eval {
         #[arg(long,default_value_t=3,value_parser=clap::value_parser!(u32).range(1..))]
@@ -47,6 +49,11 @@ fn encode(seed: u64, word: &str) -> Frame {
         .chain_update(word.as_bytes())
         .finalize();
     random_frame(&mut StdRng::from_seed(digest.into()))
+}
+
+// Quote all actual responses. A literal question mark is a possible word.
+fn display(answer: Option<&str>) -> String {
+    answer.map_or_else(|| "?".into(), |word| format!("{word:?}"))
 }
 
 #[derive(Default)]
@@ -72,6 +79,56 @@ impl Session {
         self.vocabulary.get(&answer).map(String::as_str)
     }
 
+    fn check_word(&self, code: Frame, word: &str) -> io::Result<()> {
+        if self
+            .vocabulary
+            .get(&code)
+            .is_some_and(|known| known != word)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Two words share a code",
+            ));
+        }
+        Ok(())
+    }
+
+    fn listen(&mut self, seed: u64, line: &str, out: &mut impl Write) -> io::Result<()> {
+        if line.trim().is_empty() {
+            return Ok(());
+        }
+        if line.chars().any(|c| c.is_control() && !c.is_whitespace()) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Unsupported control character",
+            ));
+        }
+        let mut state = State::default();
+        for word in line.split_whitespace() {
+            // Resolve the previous output before encoding the next token.
+            let prior = self.memory.response(&state);
+            let label = display(
+                prior
+                    .and_then(|f| self.vocabulary.get(&f))
+                    .map(String::as_str),
+            );
+            let event = encode(seed, word);
+            self.check_word(event, word)?;
+            writeln!(out, "{label:>12}  →  {word:?}")?;
+            self.memory
+                .observe(&mut state, event)
+                .map_err(io::Error::other)?;
+            self.vocabulary
+                .entry(event)
+                .or_insert_with(|| word.to_owned());
+        }
+        let next = self
+            .memory
+            .response(&state)
+            .and_then(|f| self.vocabulary.get(&f));
+        writeln!(out, "next  {}", display(next.map(String::as_str)))
+    }
+
     fn line(&mut self, seed: u64, line: &str, out: &mut impl Write) -> io::Result<()> {
         let (phrase, observed) = match line.split_once("=>") {
             Some((p, y)) => (p.trim(), Some(y.trim())),
@@ -88,7 +145,7 @@ impl Session {
         }
         if !phrase.is_empty() {
             let answer = self.present(seed, phrase);
-            writeln!(out, "{}", answer.unwrap_or("?"))?;
+            writeln!(out, "{}", display(answer))?;
         }
         if let Some(word) = observed {
             let events = self.pending.take().ok_or_else(|| {
@@ -98,16 +155,7 @@ impl Session {
                 )
             })?;
             let code = encode(seed, word);
-            if self
-                .vocabulary
-                .get(&code)
-                .is_some_and(|known| known != word)
-            {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "Two answer words share a code",
-                ));
-            }
+            self.check_word(code, word)?;
             self.memory.teach(&events, code).map_err(io::Error::other)?;
             self.vocabulary
                 .entry(code)
@@ -123,12 +171,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(Command::Eval { seeds, json }) = args.command {
         return eval::run(args.seed, seeds, json);
     }
+    let listen = matches!(args.command, Some(Command::Listen));
     let mut session = Session::default();
     let stdin = io::stdin();
     let tty = stdin.is_terminal();
     let mut out = io::stdout().lock();
     if tty {
-        writeln!(out,"Enter a sequence. Use => word after a sequence to teach. The first line is the prior guess.")?;
+        if listen {
+            writeln!(out,"Each line starts a new turn. Every word teaches. Left is the forecast, right is what arrived.")?;
+        } else {
+            writeln!(out,"Enter a sequence. Use => word after a sequence to teach. The first line is the prior guess.")?;
+        }
         writeln!(
             out,
             "? means no decoded answer. The session ends on Ctrl-D and is never saved."
@@ -141,7 +194,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             out.flush()?;
         }
         let Some(line) = lines.next() else { break };
-        if let Err(error) = session.line(args.seed, &line?, &mut out) {
+        let line = line?;
+        let result = if listen {
+            session.listen(args.seed, &line, &mut out)
+        } else {
+            session.line(args.seed, &line, &mut out)
+        };
+        if let Err(error) = result {
             if !tty
                 || !matches!(
                     error.kind(),
@@ -177,8 +236,27 @@ mod tests {
         }
         assert_eq!(
             String::from_utf8(output).unwrap(),
-            "?\nlearned\n?\nlearned\nti\nlearned\npul\nlok\n?\n"
+            "?\nlearned\n?\nlearned\n\"ti\"\nlearned\n\"pul\"\n\"lok\"\n?\n"
         );
+    }
+
+    #[test]
+    fn listener_uses_a_word_at_a_time_and_forgets_the_turn() {
+        let mut session = Session::default();
+        let mut output = Vec::new();
+        for line in ["n8 zw foo", "m4 zw bar", "n8 zw"] {
+            session.listen(17, line, &mut output).unwrap();
+            assert!(session.pending.is_none());
+        }
+        let lines = String::from_utf8(output).unwrap();
+        assert!(lines.ends_with("\"zw\"  →  \"zw\"\nnext  \"foo\"\n"));
+        assert!(lines.starts_with("           ?  →  \"n8\"\n"));
+    }
+
+    #[test]
+    fn silence_is_distinct_from_a_literal_question_mark() {
+        assert_eq!(display(None), "?");
+        assert_eq!(display(Some("?")), "\"?\"");
     }
 
     #[test]
