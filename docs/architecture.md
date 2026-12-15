@@ -1,5 +1,7 @@
 # How a turn becomes a memory
 
+This describes `chat`. The [learning inventory](learning-claims.md) covers the other experiments. Neither the [small spiking circuit](circuit.md) nor the [learned word roles](role-experiment.md) currently supplies chat answers.
+
 Consider two statements and a question.
 
 ```text

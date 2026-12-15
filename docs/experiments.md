@@ -1,5 +1,7 @@
 # Experiments and measured results
 
+For more recent work, see the [continuous pathway controls](continuous-probe.md), [small spiking circuit](circuit.md), [word roles](role-experiment.md), and [chat audit](chat-audit.md). The [learning inventory](learning-claims.md) explains what each can demonstrate.
+
 These are local runs on an Apple M1 Max with Rust 1.100.1 and the locked
 dependencies. Run `cargo build --locked -p brain-lab` first. Commands below
 use the debug build. Results are counts, with abstentions included in the

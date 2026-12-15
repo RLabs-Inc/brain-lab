@@ -18,6 +18,11 @@ jobs:
           persist-credentials: false
       - name: Test the CPU dialogue and checkpoints
         run: cargo test --locked -p brain-lab
+      - name: Check learning controls and post-training interventions
+        run: |
+          cargo test --locked -p brain-core circuit::
+          cargo build --locked -p brain-lab
+          python3 scripts/check-learning.py
       - name: Check a growing memory after corrections and a restart
         run: |
           cargo run --quiet --locked -p brain-lab -- chat-eval --facts 1000 --json > report.json

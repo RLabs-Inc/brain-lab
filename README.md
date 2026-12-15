@@ -4,6 +4,7 @@
   <a href="#try-it"><strong>Try it</strong></a> &nbsp; · &nbsp;
   <a href="docs/chat-grammar.md">What to say</a> &nbsp; · &nbsp;
   <a href="docs/architecture.md">How it works</a> &nbsp; · &nbsp;
+  <a href="docs/learning-claims.md">What learns?</a> &nbsp; · &nbsp;
   <a href="docs/results/README.md">Results</a> &nbsp; · &nbsp;
   <a href="https://github.com/RLabs-Inc/brain-lab/actions/workflows/check.yml">Builds</a>
 </p>
@@ -11,6 +12,8 @@
 **Can a small network learn from a conversation while it's happening?** Brain Lab is an experiment in teaching a machine facts one at a time. Change one fact and watch the answer to a question three links away change with it. Ask **why** to see the path.
 
 Everything runs locally. No model downloads, API keys or training jobs. A hand-written English grammar interprets each turn. A sparse associative memory learns the connections. The experiment covers a small slice of conversation, with one current answer per subject and relation.
+
+**[What is learned and what is programmed?](docs/learning-claims.md)** The CPU version learns without a spiking simulator. The Metal version uses real spikes to address the same kind of memory. Neither learns English from the conversation. We are testing how to replace pieces of that interface with learned behavior.
 
 ## Try it
 
@@ -66,6 +69,31 @@ target/debug/brain-lab chat --spiking --memory spikes.brain
 
 A checkpoint remembers its backend and seed. Use separate files to compare the two modes. The [grammar guide](docs/chat-grammar.md) covers questions, pronouns, corrections, categories and missing information.
 
+### Try to fool it
+
+The [chat audit](docs/chat-audit.md) teaches two different worlds with the same vocabulary. Watch the answers change, then see what happens when the experiment removes just the weights. On Metal it also hides the middle-layer signal.
+
+```sh
+target/debug/brain-lab chat-eval --audit --seeds 1
+```
+
+Want to invent a language? In a separate [word role experiment](docs/role-experiment.md), type two labels after `=>` to teach which words play which roles. Leave off the labels to get a prediction.
+
+```sh
+target/debug/brain-lab roles < examples/roles.txt
+```
+
+```text
+> ka Mira Sol tu => Mira Sol
+before lesson  ?
+> ka Ivo Lia tu
+Ivo [2] → Lia [3]
+> Ivo tu ka Lia
+Lia [4] → Ivo [1]
+```
+
+Run `target/debug/brain-lab roles` to teach your own examples. This readout learns from labeled positions and a short window of neighboring words. On ten fresh runs direct word identities got 640/640 paired probes right, compared with 579/640 for middle spike traces.
+
 ## What worked?
 
 We taught **1,000 facts per session** in three shuffled runs. Then we changed 234 facts per session, repeated the questions, saved the memory and reopened it. Both backends used the same questions and memory capacity.
@@ -83,12 +111,30 @@ We taught **1,000 facts per session** in three shuffled runs. Then we changed 23
 
 [Read the measurements](docs/results/README.md) · [Inspect the evaluation](docs/chat-evaluation.md) · [Explore earlier experiments](docs/experiments.md)
 
+## Inside the simulator
+
+The [simulator review](docs/simulator-review.md) traces how a spike reaches a decision, how rewards affect connections and what we plan to keep.
+
+What happens if we disconnect the shortest path? In [a controlled Metal experiment](docs/continuous-probe.md), removing direct sensory-to-output synapses silenced all 300 output windows even as the middle neurons kept firing. Restoring activity through a stronger relay still left the system below a constant guess.
+
+We built a [small CPU spiking circuit](docs/circuit.md) with no such shortcut. Can it learn which of two signals arrived first? It receives a reward after each exploratory action. A fresh circuit gets the learned connections for testing. The challenge is telling a reliable choice from an unsupported guess when only the ending is familiar.
+
+```sh
+target/debug/brain-lab circuit-eval --seeds 1
+```
+
+The three columns show different ways of deciding when to respond. Read the **unsupported replies** rows alongside accuracy. This prototype runs independently of chat.
+
 ## Run the lab
 
 | Command after building | Experiment | Platform |
 | --- | --- | --- |
 | `target/debug/brain-lab chat-eval --seeds 3` | Online learning, corrections and restart | Linux and macOS |
 | `target/debug/brain-lab chat-eval --seeds 3 --spiking` | Same workload through Metal | macOS |
+| `target/debug/brain-lab chat-eval --audit` | Changed facts, removed weights and recovery | Linux and macOS |
+| `target/debug/brain-lab roles` | Teach two word roles from the keyboard | Linux and macOS |
+| `target/debug/brain-lab role-eval` | Transfer to new names and marker combinations | Linux and macOS |
+| `target/debug/brain-lab circuit-eval` | Order, reward and unfamiliar inputs | Linux and macOS |
 | `target/debug/brain-lab binding --spiking` | Paired recall with exchanged answers | macOS |
 | `target/debug/brain-lab context` | Earlier character cues with held-out prefixes | macOS |
 | `target/debug/brain-lab --help` | Available commands and configuration | Both |

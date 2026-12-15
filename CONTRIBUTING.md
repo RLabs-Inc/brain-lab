@@ -37,3 +37,15 @@ The hosted checks exercise the CPU CLI on Linux and macOS and compile the Metal 
 - Compare the same question before and after a fact changes. Include untouched facts, unknown questions, abstentions and a baseline. Report individual seeds.
 - State explicitly which rules are programmed and which parameters learn. When the state format or the cue mapping changes, version it and test what happens to older files.
 - Share synthetic examples. Keep real conversations, checkpoints, environment files and private logs out of commits and issues.
+
+## Reporting a learning result
+
+Use the [learning claims guide](docs/learning-claims.md) to separate evidence from interpretation. Include the programmed assumptions, state that changed, strongest shortcut, results after removing that state, and one observation that would overturn your explanation. Keep a failing run visible when changing a threshold.
+
+Useful small checks run without Metal.
+
+```sh
+cargo run --locked -p brain-lab --no-default-features -- chat-eval --audit --seeds 3
+cargo run --locked -p brain-lab --no-default-features -- role-eval
+cargo run --locked -p brain-lab --no-default-features -- circuit-eval --seeds 1
+```
