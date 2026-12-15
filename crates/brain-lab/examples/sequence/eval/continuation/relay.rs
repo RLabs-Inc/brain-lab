@@ -19,6 +19,10 @@ enum Kind {
     NoLinks,
     Frozen,
     Shuffled,
+    Selected,
+    Shifted,
+    ScrambledCredit,
+    CountCredit,
 }
 const ARMS: [Kind; 8] = [
     Kind::Relay,
@@ -29,6 +33,14 @@ const ARMS: [Kind; 8] = [
     Kind::NoLinks,
     Kind::Frozen,
     Kind::Shuffled,
+];
+const CREDIT_ARMS: [Kind; 6] = [
+    Kind::Selected,
+    Kind::Relay,
+    Kind::Shifted,
+    Kind::Previous,
+    Kind::ScrambledCredit,
+    Kind::CountCredit,
 ];
 type Name = (Frame, Frame);
 
@@ -111,7 +123,17 @@ impl Probes {
 }
 
 #[derive(Default, Serialize)]
+struct JointLesson {
+    reversed: Probes,
+    other: Probes,
+    other_reversed: Probes,
+    pair: Probes,
+}
+
+#[derive(Default, Serialize)]
 struct Scores {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    joint_lesson: Option<JointLesson>,
     online: Score,
     online_replies: Replies,
     held: Replies,
@@ -132,7 +154,7 @@ fn train(w: &World, kind: Kind, teacher: usize, stats: &mut Scores) -> Model {
     let mut n = Model::new(kind);
     if kind != Kind::Frozen {
         for (i, l) in w.lessons.iter().enumerate() {
-            let j = if kind == Kind::Shuffled {
+            let j = if matches!(kind, Kind::Shuffled | Kind::ScrambledCredit) {
                 w.scrambled[i]
             } else {
                 i
@@ -234,6 +256,30 @@ fn ambiguous(s: &Study, template: &Exchange, base: &[Model; 2], kind: Kind, stat
             arrange(template, name(id, swap), w.names[1], id == 1)
         });
     }
+    if let Some(extra) = &mut stats.joint_lesson {
+        for cue in 0..4 {
+            let probe = s.template(cue);
+            for id in 0..2 {
+                for changed in [false, true] {
+                    let bucket = match (cue == template.cue, changed) {
+                        (true, false) => continue, // Already in the original ambiguity test.
+                        (true, true) => &mut extra.reversed,
+                        (false, false) => &mut extra.other,
+                        (false, true) => &mut extra.other_reversed,
+                    };
+                    bucket.check(&models, w, |swap| {
+                        arrange(probe, name(id, swap), w.names[1], (id == 1) ^ changed)
+                    });
+                }
+                if cue != template.cue || id != 0 {
+                    // Exclude exact replay of the teaching pair.
+                    extra.pair.check(&models, w, |swap| {
+                        exchange(probe, name(id, swap), name(1 - id, swap))
+                    });
+                }
+            }
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -243,8 +289,11 @@ struct Run {
     stats: Scores,
 }
 
-fn compare(s: &Study, method: Kind) -> Run {
-    let mut stats = Scores::default();
+fn compare(s: &Study, method: Kind, credit: bool) -> Run {
+    let mut stats = Scores {
+        joint_lesson: credit.then(JointLesson::default),
+        ..Scores::default()
+    };
     let base = std::array::from_fn(|t| train(&s.world, method, t, &mut stats));
     for cue in 0..4 {
         let template = s.template(cue);
@@ -260,15 +309,34 @@ pub fn run(
     seed: u64,
     seeds: u32,
     json: bool,
+    credit: bool,
 ) -> std::result::Result<(), Box<dyn std::error::Error>> {
     seed.checked_add(u64::from(seeds - 1))
         .ok_or("seed range overflow")?;
     for i in 0..seeds {
         let seed = seed + u64::from(i);
         let s = Study::new(seed);
-        let runs: Vec<_> = ARMS.into_iter().map(|m| compare(&s, m)).collect();
+        let arms: &[Kind] = if credit { &CREDIT_ARMS } else { &ARMS };
+        let runs: Vec<_> = arms.iter().map(|&m| compare(&s, m, credit)).collect();
         if json {
             println!("{}", serde_json::json!({"seed":seed,"runs":runs}));
+        } else if credit {
+            println!(
+                "Seed {seed} · two words introduced together · both teachers and both assignments"
+            );
+            println!("method             same/8    reversed/8    other/24    both changed/24    new pairs/28");
+            for r in runs {
+                let j = r.stats.joint_lesson.unwrap();
+                println!(
+                    "{:<17} {:>7} {:>13} {:>11} {:>18} {:>15}",
+                    format!("{:?}", r.method),
+                    r.stats.ambiguous.joint,
+                    j.reversed.joint,
+                    j.other.joint,
+                    j.other_reversed.joint,
+                    j.pair.joint
+                );
+            }
         } else {
             println!("Seed {seed} · exact including stop under two teachers and two assignments");
             println!("method      same/64   reversed/64   other/192   other reversed/192   two new/384   co-taught/8");
@@ -296,7 +364,7 @@ mod tests {
     use std::collections::BTreeSet;
     #[test]
     fn new_bindings_are_opaque_and_the_held_partners_never_taught() {
-        for seed in (42..=44).chain(101001..=101016) {
+        for seed in (42..=44).chain(101001..=101016).chain(102001..=102016) {
             let s = Study::new(seed);
             let w = &s.world;
             let mut words: BTreeSet<_> = w

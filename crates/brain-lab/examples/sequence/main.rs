@@ -35,7 +35,18 @@ enum Command {
         support: speak::Gate,
     },
     /// Learn associations across positions. Use > for a read-only continuation
-    Relay,
+    Relay {
+        /// Give one extra association vote to the source selected before feedback
+        #[arg(long)]
+        timing_credit: bool,
+    },
+    /// Test learning two unfamiliar names in the same utterance
+    Credit {
+        #[arg(long,default_value_t=1,value_parser=clap::value_parser!(u32).range(1..))]
+        seeds: u32,
+        #[arg(long)]
+        json: bool,
+    },
     /// Measure cross-position generation under four counterfactual conditions
     RelayEval {
         #[arg(long,default_value_t=1,value_parser=clap::value_parser!(u32).range(1..))]
@@ -273,11 +284,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 speak::Predictor::Delay(Default::default(), support.into()),
             )
         }
-        Some(Command::Relay) => {
-            return speak::run(args.seed, speak::Predictor::Relay(Default::default()))
+        Some(Command::Relay { timing_credit }) => {
+            use brain_core::sequence::delay::relay::{Credit, Relay};
+            let rule = if timing_credit {
+                Credit::Selected
+            } else {
+                Credit::Uniform
+            };
+            return speak::run(args.seed, speak::Predictor::Relay(Relay::with_credit(rule)));
+        }
+        Some(Command::Credit { seeds, json }) => {
+            return eval::continuation::relay::run(args.seed, seeds, json, true)
         }
         Some(Command::RelayEval { seeds, json }) => {
-            return eval::continuation::relay::run(args.seed, seeds, json)
+            return eval::continuation::relay::run(args.seed, seeds, json, false)
         }
         Some(Command::Exposure { seeds, json }) => {
             return eval::continuation::exposure::run(args.seed, seeds, json)

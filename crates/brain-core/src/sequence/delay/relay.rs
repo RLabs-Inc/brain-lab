@@ -13,6 +13,45 @@ pub enum Cut {
     Associations,
 }
 
+/// Extra eligibility for one uniquely selected source, decided before feedback.
+#[derive(Clone, Copy, Default)]
+pub enum Credit {
+    #[default]
+    Uniform,
+    Selected,
+    /// Negative control. Move eligibility one position further into the past.
+    Shifted,
+}
+
+#[derive(Default)]
+struct Drives {
+    direct: i32,
+    output: Option<Frame>,
+    gates: [i32; WINDOW],
+}
+
+impl Drives {
+    fn source(&self, prior: &[Frame], rule: Credit) -> Option<Frame> {
+        let width = prior.len().min(WINDOW);
+        let available = &self.gates[..width];
+        let best = *available.iter().max()?;
+        if best <= self.direct {
+            return None;
+        }
+        let mut winners = available.iter().enumerate().filter(|(_, w)| **w == best);
+        let (i, _) = winners.next()?;
+        if winners.next().is_some() {
+            return None;
+        }
+        let slot = match rule {
+            Credit::Uniform => return None,
+            Credit::Selected => i,
+            Credit::Shifted => (i + 1) % width,
+        };
+        Some(prior[prior.len() - 1 - slot])
+    }
+}
+
 #[derive(Clone, Default)]
 struct Population {
     observed: u32,
@@ -25,10 +64,11 @@ struct Control {
     gates: [i32; WINDOW],
 }
 
-/// Each firing population is eligible once per new event, even if it occurs
-/// more than once in the window. Delays themselves retain multiplicity.
+/// Each population receives one ordinary update per event, even if repeated
+/// in the window. The optional extra credit can mark only one population.
 #[derive(Clone, Default)]
 pub struct Relay {
+    credit: Credit,
     populations: BTreeMap<Frame, Population>,
     controls: BTreeMap<Tap, Control>,
 }
@@ -46,6 +86,34 @@ fn taps(prior: &[Frame]) -> impl Iterator<Item = Tap> + '_ {
 }
 
 impl Relay {
+    pub fn with_credit(credit: Credit) -> Self {
+        Self {
+            credit,
+            ..Self::default()
+        }
+    }
+
+    fn drives(&self, prior: &[Frame]) -> Drives {
+        let mut d = Drives::default();
+        for tap in taps(prior) {
+            let Some(control) = self.controls.get(&tap) else {
+                continue;
+            };
+            if let Some((strength, pattern)) = control.literal.response() {
+                if strength > d.direct {
+                    d.direct = strength;
+                    d.output = Some(pattern);
+                } else if strength == d.direct && d.output != Some(pattern) {
+                    d.output = None;
+                }
+            }
+            for (drive, &gate) in d.gates.iter_mut().zip(&control.gates) {
+                *drive = (*drive).max(gate);
+            }
+        }
+        d
+    }
+
     pub fn recruited(&self) -> usize {
         self.populations.len() + self.controls.len()
     }
@@ -77,38 +145,28 @@ impl Relay {
     /// A winning gate with a missing or ambiguous projection produces
     /// silence. No runner-up can fill in a missing association.
     pub fn intervene(&self, prior: &[Frame], cut: Cut) -> Option<Frame> {
-        let mut best = 0;
-        let mut response = None;
-        let mut vote = |strength, pattern| {
+        let Drives {
+            direct: mut best,
+            output: mut response,
+            gates,
+        } = self.drives(prior);
+        if matches!(cut, Cut::Gates) {
+            return response;
+        }
+        for (tap, strength) in taps(prior).zip(gates) {
+            if strength <= 0 || strength < best {
+                continue;
+            }
+            let projection = if matches!(cut, Cut::Associations) {
+                None
+            } else {
+                self.project(tap.pattern)
+            };
             if strength > best {
                 best = strength;
-                response = pattern;
-            } else if strength == best && response != pattern {
+                response = projection;
+            } else if response != projection {
                 response = None;
-            }
-        };
-        let mut drives = [0; WINDOW];
-        for tap in taps(prior) {
-            let Some(control) = self.controls.get(&tap) else {
-                continue;
-            };
-            if let Some((strength, pattern)) = control.literal.response() {
-                vote(strength, Some(pattern));
-            }
-            if !matches!(cut, Cut::Gates) {
-                for (drive, &gate) in drives.iter_mut().zip(&control.gates) {
-                    *drive = (*drive).max(gate);
-                }
-            }
-        }
-        for (tap, strength) in taps(prior).zip(drives) {
-            if strength > 0 {
-                let projection = if matches!(cut, Cut::Associations) {
-                    None
-                } else {
-                    self.project(tap.pattern)
-                };
-                vote(strength, projection);
             }
         }
         response
@@ -117,6 +175,10 @@ impl Relay {
     /// First evaluate existing associations, then teach the timing and
     /// literal pathways, and only then let the new event alter associations.
     pub fn observe(&mut self, prior: &[Frame], next: Frame) {
+        let marked = match self.credit {
+            Credit::Uniform => None,
+            rule => self.drives(prior).source(prior, rule),
+        };
         let mut credit = [false; WINDOW];
         for (slot, tap) in credit.iter_mut().zip(taps(prior)) {
             *slot = self.project(tap.pattern) == Some(next);
@@ -141,7 +203,7 @@ impl Relay {
             }
             let pre = self.populations.entry(source).or_default();
             let count = pre.links.entry(next).or_default();
-            *count = count.saturating_add(1);
+            *count = count.saturating_add(1 + u32::from(marked == Some(source)));
         }
     }
 }
@@ -178,6 +240,49 @@ mod tests {
         n.observe(&[], z);
         assert_eq!(n.project(x), Some(y));
         assert_eq!(n.populations[&x].links[&y], 1);
+    }
+
+    #[test]
+    fn mark_precedes_feedback_and_requires_a_unique_winner() {
+        let [x, y, z] = [0, 20, 40].map(frame);
+        let prior = [x, y, z];
+        let mut d = Drives::default();
+        assert_eq!(d.source(&[], Credit::Selected), None);
+        d.gates[2] = 2;
+        assert_eq!(d.source(&prior, Credit::Selected), Some(x));
+        assert_eq!(d.source(&prior, Credit::Shifted), Some(z));
+        d.direct = 2;
+        assert_eq!(d.source(&prior, Credit::Selected), None);
+        d.gates[1] = 3;
+        d.gates[2] = 3;
+        assert_eq!(d.source(&prior, Credit::Selected), None);
+    }
+
+    #[test]
+    fn extra_credit_changes_one_link_but_never_the_exposure_count() {
+        let [x, y, z] = [0, 20, 40].map(frame);
+        for (rule, weights) in [
+            (Credit::Uniform, [1, 1]),
+            (Credit::Selected, [2, 1]),
+            (Credit::Shifted, [1, 2]),
+        ] {
+            let mut n = Relay::with_credit(rule);
+            let mut gates = [0; WINDOW];
+            gates[1] = 1;
+            n.controls.insert(
+                Tap {
+                    delay: 1,
+                    pattern: y,
+                },
+                Control {
+                    literal: Axons([0; CHANNELS]),
+                    gates,
+                },
+            );
+            n.observe(&[x, y], z);
+            assert_eq!([x, y].map(|e| n.populations[&e].links[&z]), weights);
+            assert_eq!(n.populations[&z].observed, 1);
+        }
     }
 
     #[test]

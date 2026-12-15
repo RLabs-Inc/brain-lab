@@ -3,7 +3,7 @@ use super::{Frame, Kind};
 use crate::eval::continuation::{Learner, Method};
 use brain_core::sequence::{
     delay::{
-        relay::{Cut, Relay},
+        relay::{Credit, Cut, Relay},
         WINDOW,
     },
     State,
@@ -20,7 +20,10 @@ pub(super) enum Model {
 impl Model {
     pub fn new(kind: Kind) -> Self {
         match kind {
-            Kind::Symbols => Self::Counts(Symbolic::default()),
+            Kind::Symbols | Kind::CountCredit => Self::Counts(Symbolic {
+                extra: kind == Kind::CountCredit,
+                ..Symbolic::default()
+            }),
             Kind::Previous | Kind::Table => {
                 let m = if kind == Kind::Previous {
                     Method::Delay
@@ -30,7 +33,11 @@ impl Model {
                 Self::Previous(Learner::new(m).expect("unbounded reference"))
             }
             _ => Self::Circuit(
-                Relay::default(),
+                Relay::with_credit(match kind {
+                    Kind::Selected | Kind::ScrambledCredit => Credit::Selected,
+                    Kind::Shifted => Credit::Shifted,
+                    _ => Credit::Uniform,
+                }),
                 match kind {
                     Kind::NoGates => Cut::Gates,
                     Kind::NoLinks => Cut::Associations,
@@ -68,6 +75,7 @@ struct Rule {
 
 #[derive(Clone, Default)]
 pub(super) struct Symbolic {
+    extra: bool,
     totals: BTreeMap<Frame, i64>,
     together: BTreeMap<Frame, BTreeMap<Frame, i64>>,
     rules: BTreeMap<(usize, Frame), Rule>,
@@ -89,8 +97,34 @@ impl Symbolic {
         result
     }
 
+    // Same hypothesis expressed in whole-word counts. Calculate the
+    // strongest rule and require a single lag to beat every constant.
+    fn chosen(&self, words: &[Frame]) -> Option<Frame> {
+        let mut fixed = 0;
+        let mut delays = [0; WINDOW];
+        for (i, &word) in words.iter().enumerate() {
+            if let Some(rule) = self.rules.get(&(i, word)) {
+                for &n in rule.words.values() {
+                    fixed = fixed.max(2 * n - rule.visits);
+                }
+                for (value, &n) in delays.iter_mut().zip(&rule.correct) {
+                    *value = (*value).max(2 * n - rule.visits);
+                }
+            }
+        }
+        let mut rank: Vec<_> = delays.into_iter().zip(words.iter().copied()).collect();
+        rank.sort_unstable();
+        let (score, chosen) = rank.pop()?;
+        (score > fixed && rank.last().is_none_or(|v| v.0 < score)).then_some(chosen)
+    }
+
     fn observe(&mut self, x: &[Frame], event: Frame) {
         let words: Vec<_> = x.iter().rev().take(WINDOW).copied().collect();
+        let chosen = if self.extra {
+            self.chosen(&words)
+        } else {
+            None
+        };
         let correct: Vec<_> = words
             .iter()
             .map(|&w| self.translation(w) == Some(event))
@@ -110,7 +144,7 @@ impl Symbolic {
                 .entry(word)
                 .or_default()
                 .entry(event)
-                .or_default() += 1;
+                .or_default() += 1 + i64::from(chosen == Some(word));
         }
     }
 

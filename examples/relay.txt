@@ -1,0 +1,26 @@
+mira calls sol ? red meets blue
+mira hears sol ? blue greets red
+sol calls juno ? blue meets gold
+sol hears juno ? gold greets blue
+juno calls pax ? gold meets lilac
+juno hears pax ? lilac greets gold
+pax calls mira ? lilac meets red
+pax hears mira ? red greets lilac
+sol calls mira ? blue meets red
+sol hears mira ? red greets blue
+juno calls sol ? gold meets blue
+juno hears sol ? blue greets gold
+pax calls juno ? lilac meets gold
+pax hears juno ? gold greets lilac
+mira calls pax ? red meets lilac
+mira hears pax ? lilac greets red
+> nova calls zia ?
+nova calls zia ? green meets silver
+> zia calls nova ?
+> mira calls nova ?
+> zia calls sol ?
+> sol calls zia ?
+> nova calls mira ?
+> zia hears nova ?
+> nova hears mira ?
+> sol hears zia ?
