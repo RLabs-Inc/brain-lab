@@ -1,0 +1,52 @@
+name: Sequence memory
+on:
+  push:
+    branches: [main, research/sequence-memory]
+    paths:
+      - .github/workflows/sequence.yml
+      - crates/brain-core/src/sequence.rs
+      - crates/brain-lab/examples/sequence/**
+      - docs/results/sequence.jsonl
+      - Cargo.lock
+  pull_request:
+    paths:
+      - .github/workflows/sequence.yml
+      - crates/brain-core/src/sequence.rs
+      - crates/brain-lab/examples/sequence/**
+      - docs/results/sequence.jsonl
+      - Cargo.lock
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  replicate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Check recruitment, turn isolation and rollback
+        run: cargo test --locked -p brain-core sequence::
+      - name: Measure predictions before each observed word
+        run: cargo test --locked -p brain-lab --no-default-features --example sequence -- --nocapture
+      - name: Reproduce the published counts independently of timing
+        run: |
+          cargo run --quiet --locked -p brain-lab --no-default-features --example sequence -- \
+            eval --seed 91001 --seeds 32 --json > target/repeat.jsonl
+          python3 - <<'PY'
+          import json
+          def counts(path):
+              with open(path) as source:
+                  rows = [json.loads(line) for line in source]
+              assert [row["seed"] for row in rows] == list(range(91001, 91033))
+              for row in rows:
+                  for method in row["runs"]:
+                      del method["mean_ns"], method["bytes"]
+              return rows
+
+          for expected, measured in zip(counts("docs/results/sequence.jsonl"), counts("target/repeat.jsonl")):
+              assert expected == measured, (measured["seed"], expected, measured)
+          PY
