@@ -21,6 +21,8 @@ mod app {
         Chat(chat::ChatArgs),
         /// Measure long-term recall, corrections, reasoning and restart behavior
         ChatEval(chat::eval::EvalArgs),
+        /// Teach two word roles interactively with labeled examples on stdin
+        Roles(roles::SessionArgs),
         /// Learn word roles in synthetic utterances without the chat parser
         RoleEval(roles::RoleArgs),
     }
@@ -29,6 +31,7 @@ mod app {
         match Command::parse() {
             Command::Chat(args) => chat::run(args)?,
             Command::ChatEval(args) => chat::eval::run(args)?,
+            Command::Roles(args) => roles::run_session(args)?,
             Command::RoleEval(args) => roles::run(args)?,
         }
         Ok(())

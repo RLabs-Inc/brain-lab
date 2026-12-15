@@ -3,7 +3,9 @@
 use std::collections::HashMap;
 
 mod experiment;
+mod session;
 pub use experiment::{run, RoleArgs};
+pub use session::{run_session, SessionArgs};
 
 /// Sparse activity of one observation, indexed by the input channel.
 type Frame = Vec<(u64, f64)>;
@@ -12,6 +14,12 @@ type Roles = [usize; 2];
 
 fn identity(words: &[u64]) -> Vec<Frame> {
     words.iter().map(|&w| vec![(w, 1.0)]).collect()
+}
+
+#[cfg(all(target_os = "macos", feature = "metal"))]
+fn reservoir(seed: u64) -> brain_core::Result<crate::reservoir::Reservoir> {
+    use rand::{rngs::StdRng, Rng, SeedableRng};
+    crate::reservoir::Reservoir::new(StdRng::seed_from_u64(!seed).gen(), 0.9)
 }
 
 #[cfg(all(target_os = "macos", feature = "metal"))]

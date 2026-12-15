@@ -104,7 +104,12 @@ impl Score {
     fn record(&mut self, prediction: [Option<Roles>; 4], cases: &[Example; 4]) {
         let hits: [bool; 4] = std::array::from_fn(|i| prediction[i] == Some(cases[i].target));
         self.exact += hits.iter().filter(|&&ok| ok).count();
-        self.paired += hits.chunks_exact(2).filter(|p| p[0] && p[1]).count();
+        self.paired += hits
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .filter(|p| p[0] && p[1])
+            .count();
         self.groups += usize::from(hits.iter().all(|&ok| ok));
         self.abstentions += prediction.iter().filter(|p| p.is_none()).count();
     }
@@ -209,9 +214,8 @@ fn spike_observations(_: &Lesson, _: u64, _: &mut Vec<Comparison>) -> Result<()>
 #[cfg(all(target_os = "macos", feature = "metal"))]
 fn spike_observations(data: &Lesson, seed: u64, observations: &mut Vec<Comparison>) -> Result<()> {
     use super::{spike_frames, HashMap};
-    use crate::reservoir::Reservoir;
 
-    let mut brain = Reservoir::new(StdRng::seed_from_u64(!seed).gen(), 0.9)?;
+    let mut brain = super::reservoir(seed)?;
     // Pair the two readouts on the very same device run. Each presentation
     // in this split is unique. The cache contains only input observations.
     let mut inputs = HashMap::new();

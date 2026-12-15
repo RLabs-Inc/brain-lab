@@ -124,6 +124,7 @@ pub(super) fn run() -> Result<(), Box<dyn std::error::Error>> {
                 Some(cli::Commands::Context(args)) => return context::run(args),
                 Some(cli::Commands::Chat(args)) => return chat::run(args).map_err(Into::into),
                 Some(cli::Commands::ChatEval(args)) => return chat::eval::run(args).map_err(Into::into),
+                Some(cli::Commands::Roles(args)) => return crate::roles::run_session(args),
                 Some(cli::Commands::RoleEval(args)) => return crate::roles::run(args).map_err(Into::into),
                 Some(cli::Commands::Binding(args)) => return binding::run(args),
                 None => {}
