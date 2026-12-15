@@ -3,6 +3,7 @@
 //! The model stores connectivity. Only the caller sees word boundaries,
 //! the symbol codebook, the start of a turn or the teaching observation.
 
+pub mod delay;
 mod plastic;
 use crate::{BrainError, Result};
 pub use plastic::{GrowingMemory, Recycling};
