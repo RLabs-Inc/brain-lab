@@ -23,3 +23,9 @@ Use seeds 42–44 for development. Record initial counts before considering chan
 - **Stress the limit.** Teach many different beginnings with a common final symbol. Track rejected updates and damage to old choices. Include a near-collision where two sensory codes overlap by the match threshold. Publish failures.
 
 The primary criterion is answering all taught permutations while declining all withheld permutations across the replication seeds. A positive claim about the learned recurrent pathway also needs performance above the frozen, shuffled and disconnected controls. A claim of an advantage over the simpler memory needs a gain under the same conditions. Equal accuracy gives no such evidence.
+
+## First measurements
+
+The locked CPU build on an M1 Max, seeds 42–44, got 36/36 taught permutations and gave 0/36 replies to withheld orderings. Both teachers were right on 66/66 identical prompts. The last-two-symbol control recalled 35/36 taught permutations but answered **35/36** unsupported ones. The full circuit declined every first encounter, retained all 63 untouched outcomes after corrections and recalled 66/66 mildly perturbed prompts. The tolerant episode table did equally well with far less storage. At the 14-spike boundary, a distinct but very similar first cue triggered an unsupported answer in every development run.
+
+Every development circuit accepted 32 different beginnings with one common ending and rejected the next 32 without damaging accepted memories. This localized capacity limit also applies when other columns still have plenty of room. No threshold or model changes were made before replication.

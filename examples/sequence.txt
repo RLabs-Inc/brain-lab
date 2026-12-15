@@ -1,0 +1,10 @@
+mira touches sol
+=> amber
+sol touches mira => indigo
+mira touches sol
+sol touches mira
+mira touches mira
+sol touches sol
+mira touches sol => violet
+mira touches sol
+sol touches mira
