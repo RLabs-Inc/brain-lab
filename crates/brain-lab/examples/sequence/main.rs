@@ -29,7 +29,18 @@ struct Args {
 #[derive(Subcommand)]
 enum Command {
     /// Teach with full lines. Start a query with > for a read-only continuation
-    Speak,
+    Speak {
+        /// Optional inhibition based on the learned pattern of coactivity
+        #[arg(long, value_enum, default_value_t=speak::Gate::Open)]
+        support: speak::Gate,
+    },
+    /// Test inhibition and one-example learning on unseen words
+    Support {
+        #[arg(long,default_value_t=1,value_parser=clap::value_parser!(u32).range(1..))]
+        seeds: u32,
+        #[arg(long)]
+        json: bool,
+    },
     /// Generate unseen full replies under two different teaching conventions
     ContinueEval {
         #[arg(long,default_value_t=1,value_parser=clap::value_parser!(u32).range(1..))]
@@ -240,7 +251,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = Args::parse();
     let listen = matches!(args.command, Some(Command::Listen));
     let memory = match args.command {
-        Some(Command::Speak) => return speak::run(args.seed),
+        Some(Command::Speak { support }) => return speak::run(args.seed, support),
+        Some(Command::Support { seeds, json }) => {
+            return eval::continuation::support::run(args.seed, seeds, json)
+        }
         Some(Command::ContinueEval { seeds, json }) => {
             return eval::continuation::run(args.seed, seeds, json)
         }

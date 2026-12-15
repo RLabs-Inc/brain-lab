@@ -1,6 +1,7 @@
 //! Test free generation on both directions of held-out pairs. Only this evaluator
 //! knows the roles, output alphabet, task boundaries and counterfactual labels.
 mod baselines;
+pub(crate) mod support;
 use super::{random_frame, Frame, Result, Score, Turn};
 use crate::speak::{generate, End, Generation};
 use baselines::Learner;
@@ -43,6 +44,8 @@ struct World {
     probes: Vec<Exchange>,
     unknown: Frame,
     stop: Frame,
+    novel_label: Frame,
+    names: [(Frame, Frame); 12],
 }
 
 impl World {
@@ -105,6 +108,8 @@ impl World {
             probes,
             unknown: word(),
             stop: word(),
+            novel_label: word(),
+            names: std::array::from_fn(|i| (entities[i], labels[i])),
         }
     }
 }
@@ -264,7 +269,7 @@ mod tests {
 
     #[test]
     fn probes_and_replies_are_disjoint_and_reversible() {
-        for seed in (42..=44).chain(97001..=97016) {
+        for seed in (42..=44).chain(97001..=97016).chain(98001..=98016) {
             let w = World::new(seed);
             assert_eq!((w.lessons.len(), w.probes.len()), (288, 240));
             let seen: BTreeSet<_> = w.lessons.iter().map(|l| l.prompt).collect();

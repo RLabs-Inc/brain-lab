@@ -1,6 +1,6 @@
 //! Free generation and a minimal text host. No special marker within a line.
 use super::{encode, Frame};
-use brain_core::sequence::delay::{DelayCircuit, WINDOW};
+use brain_core::sequence::delay::{DelayCircuit, Support, WINDOW};
 use std::{
     collections::BTreeMap,
     io::{self, BufRead, IsTerminal, Write},
@@ -47,8 +47,30 @@ pub(super) fn generate(
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, clap::ValueEnum, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum Gate {
+    #[default]
+    Open,
+    Adjacent,
+    Shared,
+    All,
+}
+
+impl From<Gate> for Support {
+    fn from(gate: Gate) -> Self {
+        match gate {
+            Gate::Open => Self::Open,
+            Gate::Adjacent => Self::Adjacent,
+            Gate::Shared => Self::Shared,
+            Gate::All => Self::All,
+        }
+    }
+}
+
 #[derive(Default)]
 struct Speaker {
+    support: Support,
     network: DelayCircuit,
     vocabulary: BTreeMap<Frame, String>,
 }
@@ -82,7 +104,9 @@ impl Speaker {
             new.insert(code, word.to_string());
         }
         if query.is_some() {
-            let response = generate(&history, stop, |x| self.network.predict(x));
+            let response = generate(&history, stop, |x| {
+                self.network.predict_with(x, self.support)
+            });
             for word in response.words {
                 match self.vocabulary.get(&word) {
                     Some(text) => write!(out, "{text:?} ")?,
@@ -105,7 +129,7 @@ impl Speaker {
         let mut silent = 0;
         for (i, &event) in history.iter().enumerate() {
             let prior = &history[..i];
-            match self.network.predict(prior) {
+            match self.network.predict_with(prior, self.support) {
                 Some(guess) if guess == event => right += 1,
                 Some(_) => wrong += 1,
                 None => silent += 1,
@@ -121,8 +145,11 @@ impl Speaker {
     }
 }
 
-pub(super) fn run(seed: u64) -> std::result::Result<(), Box<dyn std::error::Error>> {
-    let mut speaker = Speaker::default();
+pub(super) fn run(seed: u64, gate: Gate) -> std::result::Result<(), Box<dyn std::error::Error>> {
+    let mut speaker = Speaker {
+        support: gate.into(),
+        ..Speaker::default()
+    };
     let input = io::stdin();
     let mut out = io::stdout().lock();
     let interactive = input.is_terminal();

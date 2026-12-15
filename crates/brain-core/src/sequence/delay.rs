@@ -67,6 +67,35 @@ impl Axons {
     }
 }
 
+/// Optional inhibition based on joint detectors recruited by prior experience.
+/// These readout rules never change the teaching stream or add a prediction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Support {
+    #[default]
+    Open,
+    Adjacent,
+    Shared,
+    All,
+}
+
+impl Support {
+    fn allows(self, links: &[u16]) -> bool {
+        if self == Self::Open {
+            return true;
+        }
+        if links.len() <= 1 {
+            return links == [1];
+        }
+        let complete = (1 << links.len()) - 1;
+        match self {
+            Self::Open => true,
+            Self::Adjacent => (1..links.len()).all(|i| links[i] & (1 << (i - 1)) != 0),
+            Self::Shared => links.contains(&complete),
+            Self::All => links.iter().all(|&bits| bits == complete),
+        }
+    }
+}
+
 /// Local binary teaching on a bank of exact, delayed coincidence detectors.
 /// No token IDs, candidate vocabulary, stored reply strings or teacher labels.
 pub struct DelayCircuit {
@@ -103,10 +132,25 @@ impl DelayCircuit {
 
     /// Combine responses by competition. Tied winners must agree on all spikes.
     pub fn predict(&self, recent: &[Frame]) -> Option<Frame> {
+        self.predict_with(recent, Support::Open)
+    }
+
+    /// Each row marks the other active delays that excited a joint detector
+    /// with this one. No matching detector means no support from that pair.
+    pub fn predict_with(&self, recent: &[Frame], support: Support) -> Option<Frame> {
+        const _: () = assert!(WINDOW < u16::BITS as usize);
+        let mut links = [0u16; WINDOW];
         let mut best = 0;
         let mut winner = None;
         active(recent, self.pairs, |key| {
-            if let Some((strength, code)) = self.cells.get(&key).and_then(Axons::response) {
+            let Some(axons) = self.cells.get(&key) else {
+                return;
+            };
+            let i = key.0.delay as usize - 1;
+            let j = key.1.map_or(i, |b| b.delay as usize - 1);
+            links[i] |= 1 << j;
+            links[j] |= 1 << i;
+            if let Some((strength, code)) = axons.response() {
                 if strength > best {
                     best = strength;
                     winner = Some(code);
@@ -115,7 +159,7 @@ impl DelayCircuit {
                 }
             }
         });
-        winner
+        winner.filter(|_| support.allows(&links[..recent.len().min(WINDOW)]))
     }
 
     /// Learn one event after it arrives. Do not include it in the prior history.
@@ -179,6 +223,42 @@ mod tests {
         n.observe(&[c], y);
         assert_eq!(n.predict(&[a, c]), Some(y));
         assert_eq!(n.predict(&[c, a]), None);
+    }
+
+    #[test]
+    fn support_can_veto_but_never_supply_an_answer() {
+        let [a, b, c, d, x] = [0, 20, 40, 60, 80].map(frame);
+        let mut n = DelayCircuit::default();
+        n.observe(&[a, b, c], x);
+        n.observe(&[d, b, a], x);
+        let novel = [a, b, a];
+        for gate in [
+            Support::Open,
+            Support::Shared,
+            Support::Adjacent,
+            Support::All,
+        ] {
+            assert_eq!(n.predict_with(&[a, b, c], gate), Some(x));
+            assert_eq!(
+                n.predict_with(&novel, gate),
+                (gate != Support::All).then_some(x)
+            );
+            assert_eq!(
+                n.predict_with(&[x, b, c], gate),
+                (gate == Support::Open).then_some(x)
+            );
+        }
+    }
+
+    #[test]
+    fn support_distinguishes_a_chain_from_a_shared_tap() {
+        let chain = [0b0011, 0b0111, 0b1110, 0b1100];
+        assert!(Support::Adjacent.allows(&chain));
+        assert!(!Support::Shared.allows(&chain));
+        let star = [0b1111, 0b0011, 0b0101, 0b1001];
+        assert!(Support::Shared.allows(&star));
+        assert!(!Support::Adjacent.allows(&star));
+        assert!(!Support::All.allows(&star));
     }
 
     #[test]
