@@ -1,6 +1,6 @@
 //! Index triples and label identities stay fixed when changing a codebook.
 use super::{Result, Score, ACTIVE};
-use brain_core::sequence::{GrowingMemory, Recycling};
+use brain_core::sequence::{GrowingMemory, Recycling, THRESHOLD};
 use rand::{
     rngs::StdRng,
     seq::{index, SliceRandom},
@@ -38,6 +38,10 @@ struct Layout {
     clean: Score,
     noisy: Score,
     unsupported: usize,
+    immediate_hits: usize,
+    changed_population: usize,
+    weakened_misses: usize,
+    weakened_hits: usize,
 }
 
 fn record(score: &mut Score, response: Option<Signal>, target: Signal) {
@@ -70,15 +74,42 @@ fn trial(seed: u64, early: usize, last: usize, output: usize) -> Result<Layout> 
     }
     grid.shuffle(&mut order);
     let mut labels = vec![];
+    let mut immediate_hits = 0;
+    let mut changed_population = 0;
+    let mut weakened_misses = 0;
+    let mut weakened_hits = 0;
     for turn in &grid[..COUNT] {
         let answer = code(&mut y, output);
         n.teach_sparse(turn, answer)?;
-        labels.push(answer);
+        let correct = n.predict_sparse(turn) == Some(answer);
+        immediate_hits += usize::from(correct);
+        let initial = n.connections(turn);
+        labels.push((answer, correct, initial));
     }
     let mut clean = Score::default();
     let mut noisy = Score::default();
-    for (&turn, target) in grid.iter().zip(labels) {
-        record(&mut clean, n.predict_sparse(&turn), target);
+    for (&turn, (target, was_correct, original)) in grid.iter().zip(labels) {
+        let predicted = n.predict_sparse(&turn);
+        record(&mut clean, predicted, target);
+        let final_cells = n.connections(&turn);
+        let same = original
+            .iter()
+            .map(|x| x.0)
+            .eq(final_cells.iter().map(|x| x.0));
+        changed_population += usize::from(!same);
+        let support =
+            |contacts: &[(usize, Vec<u16>)]| contacts.iter().filter(|(_, c)| c == &target).count();
+        if was_correct
+            && same
+            && support(&original) >= THRESHOLD
+            && support(&final_cells) < THRESHOLD
+        {
+            if predicted == Some(target) {
+                weakened_hits += 1;
+            } else {
+                weakened_misses += 1;
+            }
+        }
         let probe = std::array::from_fn::<_, 3, _>(|i| {
             changed(turn[i], if i == 2 { last } else { early }, &mut noise)
         });
@@ -97,6 +128,10 @@ fn trial(seed: u64, early: usize, last: usize, output: usize) -> Result<Layout> 
         clean,
         noisy,
         unsupported,
+        immediate_hits,
+        changed_population,
+        weakened_hits,
+        weakened_misses,
     })
 }
 

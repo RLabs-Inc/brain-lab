@@ -109,7 +109,28 @@ impl GrowingMemory {
         (code[ACTIVE - 1] as usize) < width && code.windows(2).all(|p| p[0] < p[1])
     }
 
-    fn forecast(&self, mut events: impl Iterator<Item = [u16; ACTIVE]>) -> Option<[u16; ACTIVE]> {
+    /// Diagnostic only. Return terminal cell IDs and each cell's motor
+    /// contacts. Neither the teacher nor the motor decoder reads this report.
+    pub fn connections(&self, events: &[[u16; ACTIVE]]) -> Vec<(usize, Vec<u16>)> {
+        let Some(active) = self.terminal(events.iter().copied()) else {
+            return Vec::new();
+        };
+        active
+            .fired()
+            .map(|id| {
+                (
+                    id,
+                    self.nodes[id]
+                        .outgoing
+                        .fired()
+                        .map(|ch| ch as u16)
+                        .collect(),
+                )
+            })
+            .collect()
+    }
+
+    fn terminal(&self, mut events: impl Iterator<Item = [u16; ACTIVE]>) -> Option<Population> {
         let first = events.next()?;
         if !Self::valid(&first, self.columns.len()) {
             return None;
@@ -133,6 +154,11 @@ impl GrowingMemory {
             next.0[..count].sort_unstable();
             current = next;
         }
+        Some(current)
+    }
+
+    fn forecast(&self, events: impl Iterator<Item = [u16; ACTIVE]>) -> Option<[u16; ACTIVE]> {
+        let current = self.terminal(events)?;
         let mut drive = vec![0u8; self.outputs];
         for id in current.fired() {
             for ch in self.nodes[id].outgoing.fired() {
@@ -313,6 +339,25 @@ mod tests {
         for (node, expected) in n.nodes.iter().zip(incoming_count) {
             assert_eq!(node.dependents, expected);
         }
+    }
+
+    #[test]
+    fn sparse_layout_uses_independent_banks_and_rejects_invalid_events() -> Result<()> {
+        let mut n = GrowingMemory::with_layout(720, 360, 100, Recycling::Never)?;
+        let a = std::array::from_fn(|i| 700 + i as u16);
+        let b = std::array::from_fn(|i| 300 + i as u16);
+        let y = std::array::from_fn(|i| 340 + i as u16);
+        n.teach_sparse(&[a, b], y)?;
+        let snapshot = n.clone();
+        assert_eq!(n.predict_sparse(&[a, b]), Some(y));
+        let contacts = n.connections(&[a, b]);
+        assert_eq!(contacts.len(), ACTIVE);
+        assert!(contacts.iter().all(|(_, axons)| axons == &y));
+        assert!(n.teach_sparse(&[a, b], a).is_err());
+        assert!(n.teach_sparse(&[a, a, [0; ACTIVE]], y).is_err());
+        assert!(n == snapshot);
+        assert_eq!(n.predict_sparse(&[a, [0; ACTIVE]]), None);
+        Ok(())
     }
 
     #[test]
