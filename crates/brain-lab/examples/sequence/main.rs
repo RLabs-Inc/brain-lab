@@ -36,6 +36,13 @@ enum Command {
     },
     /// Learn associations across positions. Use > for a read-only continuation
     Relay,
+    /// Measure cross-position generation under four counterfactual conditions
+    RelayEval {
+        #[arg(long,default_value_t=1,value_parser=clap::value_parser!(u32).range(1..))]
+        seeds: u32,
+        #[arg(long)]
+        json: bool,
+    },
     /// Vary the background experience before teaching one new word
     Exposure {
         #[arg(long,default_value_t=1,value_parser=clap::value_parser!(u32).range(1..))]
@@ -268,6 +275,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         Some(Command::Relay) => {
             return speak::run(args.seed, speak::Predictor::Relay(Default::default()))
+        }
+        Some(Command::RelayEval { seeds, json }) => {
+            return eval::continuation::relay::run(args.seed, seeds, json)
         }
         Some(Command::Exposure { seeds, json }) => {
             return eval::continuation::exposure::run(args.seed, seeds, json)

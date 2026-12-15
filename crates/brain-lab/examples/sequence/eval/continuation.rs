@@ -2,6 +2,7 @@
 //! knows the roles, output alphabet, task boundaries and counterfactual labels.
 mod baselines;
 pub(crate) mod exposure;
+pub(crate) mod relay;
 pub(crate) mod support;
 use super::{random_frame, Frame, Result, Score, Turn};
 use crate::speak::{generate, End, Generation};
