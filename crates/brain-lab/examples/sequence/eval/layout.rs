@@ -7,18 +7,18 @@ use rand::{
     Rng, SeedableRng,
 };
 use serde::Serialize;
-type Signal = [u16; ACTIVE];
+pub(super) type Signal = [u16; ACTIVE];
 const LIMIT: usize = 8192;
 const COUNT: usize = 256;
 
-fn code(rng: &mut StdRng, width: usize) -> Signal {
+pub(super) fn code(rng: &mut StdRng, width: usize) -> Signal {
     let indices = index::sample(rng, width, ACTIVE);
     let mut a = std::array::from_fn(|i| indices.index(i) as u16);
     a.sort_unstable();
     a
 }
 
-fn changed(mut signal: Signal, width: usize, rng: &mut StdRng) -> Signal {
+pub(super) fn changed(mut signal: Signal, width: usize, rng: &mut StdRng) -> Signal {
     let mut new = rng.gen_range(0..width) as u16;
     while signal.contains(&new) {
         new = rng.gen_range(0..width) as u16;
@@ -44,7 +44,7 @@ struct Layout {
     weakened_hits: usize,
 }
 
-fn record(score: &mut Score, response: Option<Signal>, target: Signal) {
+pub(super) fn record(score: &mut Score, response: Option<Signal>, target: Signal) {
     match response {
         None => score.abstained += 1,
         Some(answer) if answer == target => score.correct += 1,

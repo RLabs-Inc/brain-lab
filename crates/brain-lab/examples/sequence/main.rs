@@ -45,6 +45,13 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Test a shared end pulse against wider inputs at equal cell budgets
+    Boundary {
+        #[arg(long,default_value_t=1,value_parser=clap::value_parser!(u32).range(1..))]
+        seeds: u32,
+        #[arg(long)]
+        json: bool,
+    },
     /// Compare sensory and motor channel counts at a fixed middle budget
     Layout {
         #[arg(long,default_value_t=1,value_parser=clap::value_parser!(u32).range(1..))]
@@ -226,6 +233,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some(Command::Eval { seeds, json }) => return eval::run(args.seed, seeds, json),
         Some(Command::Structure { seeds, json }) => {
             return eval::structure::run(args.seed, seeds, json)
+        }
+        Some(Command::Boundary { seeds, json }) => {
+            return eval::boundary::run(args.seed, seeds, json)
         }
         Some(Command::Layout { seeds, json }) => return eval::layout::run(args.seed, seeds, json),
         Some(Command::Scale { seeds, json }) => return eval::scale::run(args.seed, seeds, json),

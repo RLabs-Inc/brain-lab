@@ -2,7 +2,7 @@
 
 This is an experimental CPU alternative to the [older circuit](circuit.md). It lives on the `research/sequence-memory` branch. It runs separately from chat and from the scene experiment. No checkpoint or network service is needed.
 
-Related experiments ask [how many cells help](sequence-scaling.md), [what growth and pruning change](structural-memory.md) and [where extra channels help](sequence-layout.md).
+Related experiments ask [how many cells help](sequence-scaling.md), [what growth and pruning change](structural-memory.md), [where extra channels help](sequence-layout.md) and [what happens when the circuit waits one step to answer](sequence-boundary.md).
 
 ## Try it
 
