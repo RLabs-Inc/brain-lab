@@ -20,3 +20,20 @@ Stress the assumption of a familiar form. Add an unfamiliar symbol before the su
 ## Development
 
 On seeds 42–44, timing credit scored 88/96 when both position and delay changed. Only 73/84 new pair orders succeeded, below the intended 90% mark. An extra leading event gave 177/192 while inserting the same event before Q gave zero. The whole-symbol model matched the circuit. Keep the protocol and model fixed. The preregistered scores count an answer only if all four counterfactual generations succeed, including stop. There are 32 prompts in the both-changed subset and 28 new pair orders per world.
+
+## Reserved results
+
+[Per-world counts](results/relay-forms.jsonl) from 103001–103016. Each new-entity item requires all four counterfactual generations to be correct. The first column covers ordinary held-out combinations before teaching the new words. The changed-delay column includes the subset where both absolute position and delay changed. The last two columns use the same single-name prompts with one extra event in two places.
+
+| Rule | Old /7,680 | Changed delay /704 | Both moved /512 | New pair /448 | Leading /1,024 | Internal /1,024 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Timing credit | 7,500 | 624 | 452 | 384 | 915 | 0 |
+| Uniform | 7,440 | 0 | 0 | 0 | 0 | 0 |
+| Shifted credit | 7,380 | 0 | 0 | 0 | 0 | 0 |
+| Earlier paired circuit | 6,600 | 0 | 0 | 0 | 0 | 0 |
+| Scrambled teaching | 0 | 0 | 0 | 0 | 0 | 0 |
+| Whole-symbol counts | 7,500 | 624 | 452 | 384 | 915 | 0 |
+
+**Both criteria failed.** Moving both absolute position and delay gave 88.3% and new orders of the pair gave 85.7%. Neither cleared 90%. The worst world scored 9/32 on both-moved probes, illustrating how much the samples within each world depend on shared experience. On ordinary background lines the circuit completed 7,353/9,216 replies before teaching.
+
+The extra leading event left most continuations intact. Inserting the very same event just before Q gave 2,706 wrong completed replies and 1,390 fragments in 4,096 individual generations. There were no correct answers. The tests expose sensitivity to when an input arrives. They cannot establish whether varied practice could teach both versions.
