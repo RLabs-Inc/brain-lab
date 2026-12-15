@@ -4,6 +4,8 @@ This is an experimental CPU alternative to the [older circuit](circuit.md). It l
 
 Related experiments ask [how many cells help](sequence-scaling.md), [what growth and pruning change](structural-memory.md), [where extra channels help](sequence-layout.md) and [what happens when the circuit waits one step to answer](sequence-boundary.md).
 
+Run `python3 scripts/check-sequence.py` from the repository root to reproduce six published CPU experiments. The script uses Cargo and the Python standard library. It compares each seed and all scores, excluding timings and allocated bytes.
+
 ## Try it
 
 Within this branch, run

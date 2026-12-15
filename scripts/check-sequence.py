@@ -1,0 +1,43 @@
+"""Replay the published CPU experiments and compare every non-resource metric."""
+
+import json
+from pathlib import Path
+import subprocess
+
+
+def measurements(lines):
+    rows = [json.loads(line) for line in lines]
+    for row in rows:
+        for method in row.get("runs", []):
+            # Build, allocator and machine dependent.
+            method.pop("mean_ns", None)
+            method.pop("bytes", None)
+    return rows
+
+
+def check(report, command, start, seeds, widths=None):
+    args = ["cargo", "run", "--quiet", "--locked", "--no-default-features", "-p", "brain-lab"]
+    if widths:
+        args += ["--", command, "--cells", ",".join(map(str, widths))]
+    else:
+        args += ["--example", "sequence", "--", command]
+    args += ["--seed", str(start), "--seeds", str(seeds), "--json"]
+    expected = measurements(Path(f"docs/results/{report}.jsonl").read_text().splitlines())
+    actual = measurements(subprocess.check_output(args, text=True).splitlines())
+    keys = [(seed, w) for seed in range(start, start + seeds) for w in (widths or [None])]
+    for rows in [expected, actual]:
+        if [(r["seed"], r.get("hidden")) for r in rows] != keys:
+            raise ValueError(f"{report} has missing, duplicate or reordered measurements")
+    for key, recorded, observed in zip(keys, expected, actual):
+        if recorded != observed:
+            raise ValueError(f"{report} {key} differs\n{recorded}\n{observed}")
+    print(f"{report} reproduced across {seeds} seeds", flush=True)
+
+
+if __name__ == "__main__":
+    check("sequence", "eval", 91001, 32)
+    check("sequence-scale", "scale", 93001, 16)
+    check("structure", "structure", 94001, 16)
+    check("sequence-layout", "layout", 95001, 8)
+    check("sequence-boundary", "boundary", 96001, 8)
+    check("pulse-scale", "circuit-eval", 93001, 16, [540, 4096, 16384, 65536])

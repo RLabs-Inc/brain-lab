@@ -4,16 +4,28 @@ on:
     branches: [main, research/sequence-memory]
     paths:
       - .github/workflows/sequence.yml
+      - scripts/check-sequence.py
+      - crates/brain-core/src/circuit.rs
       - crates/brain-core/src/sequence.rs
+      - crates/brain-core/src/sequence/**
+      - crates/brain-lab/src/circuit_eval.rs
       - crates/brain-lab/examples/sequence/**
-      - docs/results/sequence.jsonl
+      - docs/results/sequence*.jsonl
+      - docs/results/structure.jsonl
+      - docs/results/pulse-scale.jsonl
       - Cargo.lock
   pull_request:
     paths:
       - .github/workflows/sequence.yml
+      - scripts/check-sequence.py
+      - crates/brain-core/src/circuit.rs
       - crates/brain-core/src/sequence.rs
+      - crates/brain-core/src/sequence/**
+      - crates/brain-lab/src/circuit_eval.rs
       - crates/brain-lab/examples/sequence/**
-      - docs/results/sequence.jsonl
+      - docs/results/sequence*.jsonl
+      - docs/results/structure.jsonl
+      - docs/results/pulse-scale.jsonl
       - Cargo.lock
   workflow_dispatch:
 
@@ -32,21 +44,5 @@ jobs:
         run: "cargo test --locked -p brain-core sequence::"
       - name: Measure predictions before each observed word
         run: cargo test --locked -p brain-lab --no-default-features --example sequence -- --nocapture
-      - name: Reproduce the published counts independently of timing
-        run: |
-          cargo run --quiet --locked -p brain-lab --no-default-features --example sequence -- \
-            eval --seed 91001 --seeds 32 --json > target/repeat.jsonl
-          python3 - <<'PY'
-          import json
-          def counts(path):
-              with open(path) as source:
-                  rows = [json.loads(line) for line in source]
-              assert [row["seed"] for row in rows] == list(range(91001, 91033))
-              for row in rows:
-                  for method in row["runs"]:
-                      del method["mean_ns"], method["bytes"]
-              return rows
-
-          for expected, measured in zip(counts("docs/results/sequence.jsonl"), counts("target/repeat.jsonl")):
-              assert expected == measured, (measured["seed"], expected, measured)
-          PY
+      - name: Reproduce six sets of published counts independently of timing and allocation
+        run: python3 scripts/check-sequence.py
