@@ -11,6 +11,7 @@ on:
       - crates/brain-lab/src/circuit_eval.rs
       - crates/brain-lab/examples/sequence/**
       - docs/results/sequence*.jsonl
+      - docs/results/continuation*.jsonl
       - docs/results/structure.jsonl
       - docs/results/pulse-scale.jsonl
       - Cargo.lock
@@ -24,6 +25,7 @@ on:
       - crates/brain-lab/src/circuit_eval.rs
       - crates/brain-lab/examples/sequence/**
       - docs/results/sequence*.jsonl
+      - docs/results/continuation*.jsonl
       - docs/results/structure.jsonl
       - docs/results/pulse-scale.jsonl
       - Cargo.lock
@@ -44,5 +46,5 @@ jobs:
         run: "cargo test --locked -p brain-core sequence::"
       - name: Measure predictions before each observed word
         run: cargo test --locked -p brain-lab --no-default-features --example sequence -- --nocapture
-      - name: Reproduce six sets of published counts independently of timing and allocation
+      - name: Replay published experiments and compare per-seed predictions
         run: python3 scripts/check-sequence.py

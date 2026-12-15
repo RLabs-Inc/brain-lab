@@ -35,6 +35,9 @@ def check(report, command, start, seeds, widths=None):
 
 
 if __name__ == "__main__":
+    check("continuation", "continue-eval", 97001, 16)
+    check("continuation-support", "support", 98001, 16)
+    check("continuation-exposure", "exposure", 99001, 8)
     check("sequence", "eval", 91001, 32)
     check("sequence-scale", "scale", 93001, 16)
     check("structure", "structure", 94001, 16)
