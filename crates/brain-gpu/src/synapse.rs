@@ -1,7 +1,7 @@
 //! GPU-accelerated synapse groups
 
 use metal::{MTLSize, ComputePipelineState, ComputeCommandEncoderRef};
-use brain_core::{Connectivity, Neurochemistry, Result, SynapseConfig};
+use brain_core::{Connectivity, LearningConfig, Neurochemistry, Result, SynapseConfig};
 use crate::{GpuDevice, GpuBuffer, GpuPopulation, KernelRegistry};
 use rand::Rng;
 
@@ -54,6 +54,18 @@ pub struct GpuSynapseGroup {
 }
 
 impl GpuSynapseGroup {
+    /// Both legacy network constructors start with synapse defaults. Apply
+    /// the selected reward rule's timing parameters before the first spike.
+    pub(crate) fn configure_reward_stdp(&mut self, learning: &LearningConfig) {
+        if learning.rule.uses_reward() {
+            let params = &learning.reward_stdp;
+            self.a_plus = params.stdp.a_plus;
+            self.a_minus = params.stdp.a_minus;
+            self.trace_decay = params.stdp.trace_decay;
+            self.elig_decay = params.eligibility_decay;
+        }
+    }
+
     /// Create a new synapse group
     pub fn new(
         device: &GpuDevice,
@@ -360,9 +372,21 @@ impl GpuSynapseGroup {
         encoder: &ComputeCommandEncoderRef,
         pipeline: &ComputePipelineState,
     ) {
+        self.encode_zero_pruned(encoder, pipeline, &self.weights);
+    }
+
+    pub(crate) fn encode_zero_pruned(
+        &self,
+        encoder: &ComputeCommandEncoderRef,
+        pipeline: &ComputePipelineState,
+        values: &GpuBuffer<f32>,
+    ) {
+        if self.count == 0 {
+            return;
+        }
         if let Some(active) = &self.active {
             encoder.set_compute_pipeline_state(pipeline);
-            encoder.set_buffer(0, Some(&self.weights.buffer), 0);
+            encoder.set_buffer(0, Some(&values.buffer), 0);
             encoder.set_buffer(1, Some(&active.buffer), 0);
             let n = self.count as u32;
             encoder.set_bytes(2, 4, &n as *const u32 as *const _);
@@ -503,6 +527,40 @@ impl GpuSynapseGroup {
         let threads = pipeline.max_total_threads_per_threadgroup().min(self.count as u64);
         let groups = (self.count as u64).div_ceil(threads);
         encoder.dispatch_thread_groups(MTLSize::new(groups, 1, 1), MTLSize::new(threads, 1, 1));
+    }
+
+    /// Record local spike timing without changing weights. A later scalar or
+    /// chemical reward can then use the decaying eligibility.
+    pub(crate) fn encode_update_eligibility(
+        &self,
+        encoder: &ComputeCommandEncoderRef,
+        pipeline: &ComputePipelineState,
+        mask_pipeline: &ComputePipelineState,
+        pre_fired: &GpuBuffer<u32>,
+        post_fired: &GpuBuffer<u32>,
+    ) {
+        if !self.plastic || self.count == 0 {
+            return;
+        }
+
+        encoder.set_compute_pipeline_state(pipeline);
+        encoder.set_buffer(0, Some(&self.eligibility.buffer), 0);
+        encoder.set_buffer(1, Some(&self.pre_trace.buffer), 0);
+        encoder.set_buffer(2, Some(&self.post_trace.buffer), 0);
+        encoder.set_buffer(3, Some(&pre_fired.buffer), 0);
+        encoder.set_buffer(4, Some(&post_fired.buffer), 0);
+        encoder.set_buffer(5, Some(&self.pre_indices.buffer), 0);
+        encoder.set_buffer(6, Some(&self.post_indices.buffer), 0);
+        encoder.set_bytes(7, 4, &self.elig_decay as *const f32 as *const _);
+        encoder.set_bytes(8, 4, &self.a_plus as *const f32 as *const _);
+        encoder.set_bytes(9, 4, &self.a_minus as *const f32 as *const _);
+        let count = self.count as u32;
+        encoder.set_bytes(10, 4, &count as *const u32 as *const _);
+        dispatch_1d(encoder, pipeline, self.count);
+
+        // A pruned slot retains its old endpoint indices. Discard any credit
+        // there before reward can turn it back into a transmitting connection.
+        self.encode_zero_pruned(encoder, mask_pipeline, &self.eligibility);
     }
 
     /// Encode reward application

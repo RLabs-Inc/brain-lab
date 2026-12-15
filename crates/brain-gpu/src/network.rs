@@ -121,12 +121,13 @@ impl GpuNetwork {
                     BrainError::PopulationNotFound(syn_config.post_population.clone())
                 })?;
 
-            let synapse = GpuSynapseGroup::new(
+            let mut synapse = GpuSynapseGroup::new(
                 device,
                 syn_config,
                 &populations[pre_idx],
                 &populations[post_idx],
             );
+            synapse.configure_reward_stdp(&config.learning);
             synapses.push(synapse);
             connections.push((pre_idx, post_idx));
         }
@@ -214,7 +215,7 @@ impl GpuNetwork {
             // Different seed per synapse group for independent randomness
             let group_seed = seed.wrapping_add((syn_idx as u32).wrapping_mul(0x9E3779B9));
 
-            let synapse = GpuSynapseGroup::new_gpu(
+            let mut synapse = GpuSynapseGroup::new_gpu(
                 device,
                 kernels,
                 syn_config,
@@ -222,6 +223,7 @@ impl GpuNetwork {
                 &populations[post_idx],
                 group_seed,
             )?;
+            synapse.configure_reward_stdp(&config.learning);
             synapses.push(synapse);
             connections.push((pre_idx, post_idx));
         }
@@ -514,14 +516,17 @@ impl GpuNetwork {
                     }
                 }
                 LearningRuleType::RewardSTDP => {
+                    let eligibility_kernel = kernels.get("update_eligibility")?;
+                    let mask_kernel = kernels.get("zero_pruned_weights_init")?;
                     for (syn_idx, &(pre_idx, post_idx)) in self.connections.iter().enumerate() {
                         let synapse = &self.synapses[syn_idx];
                         let pre_pop = &self.populations[pre_idx];
                         let post_pop = &self.populations[post_idx];
 
-                        synapse.encode_stdp(
+                        synapse.encode_update_eligibility(
                             encoder,
-                            stdp_kernel,
+                            eligibility_kernel,
+                            mask_kernel,
                             &pre_pop.fired,
                             &post_pop.fired,
                         );
@@ -533,6 +538,9 @@ impl GpuNetwork {
                                 reward_val,
                                 self.learning_rate,
                             );
+                            if synapse.w_min > 0.0 || synapse.w_max < 0.0 {
+                                synapse.encode_zero_pruned_weights(encoder, mask_kernel);
+                            }
                         }
                     }
 
@@ -757,14 +765,35 @@ impl GpuNetwork {
             )));
         }
 
+        let synapse = &self.synapses[group_idx];
+        if self.learning_rule.uses_reward() && !self.learning_enabled {
+            return Ok(());
+        }
         let pipeline = kernels.get("apply_multi_chemical_reward")?;
         let command_buffer = device.new_command_buffer();
         let encoder = command_buffer.new_compute_command_encoder();
 
-        self.synapses[group_idx].encode_apply_chemical_reward(
+        // A structural update may have removed an eligible connection since
+        // the last spike. Drop that credit before applying a delayed reward.
+        let mask = if self.learning_rule.uses_reward() && synapse.active.is_some() {
+            Some(kernels.get("zero_pruned_weights_init")?)
+        } else {
+            None
+        };
+        if let Some(mask) = mask {
+            synapse.encode_zero_pruned(encoder, mask, &synapse.eligibility);
+        }
+        synapse.encode_apply_chemical_reward(
             encoder, pipeline, chemicals,
             self.ne_multiplier, self.serotonin_multiplier,
         );
+        // A custom nonzero weight floor can otherwise revive a pruned slot
+        // even when the reward kernel reads zero eligibility.
+        if let Some(mask) = mask {
+            if synapse.w_min > 0.0 || synapse.w_max < 0.0 {
+                synapse.encode_zero_pruned_weights(encoder, mask);
+            }
+        }
 
         encoder.end_encoding();
         command_buffer.commit();
@@ -785,24 +814,16 @@ impl GpuNetwork {
         chemicals: &Neurochemistry,
         profiles: &[ChemicalProfile],
     ) -> Result<()> {
-        let pipeline = kernels.get("apply_multi_chemical_reward")?;
-
-        for (group_idx, synapse) in self.synapses.iter().enumerate() {
+        if profiles.is_empty() && !self.synapses.is_empty() {
+            return Err(BrainError::InvalidConfig(
+                "Chemical reward needs at least one synapse profile".into(),
+            ));
+        }
+        for group_idx in 0..self.synapses.len() {
             // Use group's profile, cycling if more groups than profiles
             let profile = profiles[group_idx % profiles.len()];
             let scaled = profile.apply(chemicals);
-
-            let command_buffer = device.new_command_buffer();
-            let encoder = command_buffer.new_compute_command_encoder();
-
-            synapse.encode_apply_chemical_reward(
-                encoder, pipeline, &scaled,
-                self.ne_multiplier, self.serotonin_multiplier,
-            );
-
-            encoder.end_encoding();
-            command_buffer.commit();
-            command_buffer.wait_until_completed();
+            self.apply_chemical_reward(device, kernels, group_idx, &scaled)?;
         }
 
         Ok(())
