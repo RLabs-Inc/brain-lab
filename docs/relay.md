@@ -28,3 +28,26 @@ Require at least 90% exact paired replies on reversed roles, changed cues and pa
 Seeds 42–44. The relay got 192/192 same-position prompts, 184/192 reversals, 560/576 other cues with unchanged position, 568/576 other cues with changed position and 1,104/1,152 new pairs correct under all four conditions. The symbolic version tied. The previous circuit passed the same-position test and got zero on the other four. On the co-introduction stress test the relay got **0/24**, where the old circuit got 24/24. It also responded to all 384 malformed orderings. Keep the implementation and thresholds unchanged for the reserved run.
 
 Each introduction set is scored against two different familiar partners excluded from that set. Test both positions of introduction under each of four cues. The four counterfactual models learn the two ordering conventions crossed with the original or rotated assignments of the four new labels. A joint hit requires success in all four independent copies. The co-introduction test uses one copy per convention and swap per cue with two new words in their original positions. The shuffled control corrupts the background only. It still receives the correct introductions. Negative probes use one cue per new name and per copy. The unknown entity occupies the first position. No feedback follows any test probe.
+
+## Reserved results
+
+[Per-world report](results/relay.jsonl) for 101001–101016. Denominators count prompts tested under **two assignments and two teachers**. All four generations, including stop, must be correct. Different rows and prompts within a world are correlated. The same four new names are used in separate copies for each introduction position and cue.
+
+| Model | Same role /1,024 | Reversed /1,024 | Changed cue /3,072 | Both changed /3,072 | Two separately taught names /6,144 | Two names taught together /128 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Relay | 1,024 | 1,016 | 3,056 | 3,064 | 6,096 | 0 |
+| Earlier paired delays | 1,024 | 0 | 0 | 0 | 0 | 128 |
+| Earlier conditional table | 1,024 | 0 | 0 | 0 | 0 | 128 |
+| Whole-symbol relay | 1,024 | 1,016 | 3,056 | 3,064 | 6,096 | 0 |
+| Cut gates | 0 | 0 | 0 | 0 | 0 | 0 |
+| Cut projections | 0 | 0 | 0 | 0 | 0 | 0 |
+| Frozen | 0 | 0 | 0 | 0 | 0 | 0 |
+| Scrambled background | 0 | 0 | 0 | 0 | 0 | 0 |
+
+**The new mechanism passed the transfer criterion.** The independent whole-symbol implementation matched it. We have evidence for the value of sharing associations across delays here. We have no evidence that a neural implementation is necessary for it.
+
+Before background feedback the relay generated 8,032/9,216 complete replies correctly. On individual events including input words and stop, it got 48,234 right, 6,046 wrong and stayed silent 24,056 times. Frozen old combinations scored 7,680/7,680. The same 240 combinations were checked repeatedly across copies after introductions, with 122,880/122,880 correct. No first encounter with a new name yielded a complete correct reply. Half of those 2,048 guesses were partial, the rest silent.
+
+**The refusal criterion failed.** Out of 2,048 negative probes per category, the relay gave 1,024 partial replies for an unknown entity, 544 partial and 512 completed replies for an unknown cue, and 2,048 completed wrong replies after reordering. Even a complete response can be unsupported.
+
+**Two introductions in one sentence defeated the new mechanism.** When both new names precede both new labels, the same association counts support either translation. With equal exposure and strength, the circuit stays silent at the uncertain word. The older circuit can exploit unchanged positions here. This suggests a test of whether the learned timing can influence which associations are strengthened.
