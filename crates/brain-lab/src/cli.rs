@@ -550,6 +550,8 @@ pub enum Commands {
     Chat(crate::chat::ChatArgs),
     /// Measure long-term recall, corrections, reasoning and restart behavior
     ChatEval(crate::chat::eval::EvalArgs),
+    /// Learn word roles in synthetic utterances without the chat parser
+    RoleEval(crate::roles::RoleArgs),
     /// Query experiment presets, freedom levels, and GPU info
     Info(InfoArgs),
     /// Learn and query simple facts with an associative memory and optional Metal spike cues

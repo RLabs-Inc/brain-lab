@@ -1,5 +1,6 @@
 //! Brain Lab shares the same chat implementation with and without Metal.
 mod chat;
+mod roles;
 
 #[cfg(all(target_os = "macos", feature = "metal"))]
 #[path = "laboratory.rs"]
@@ -9,7 +10,7 @@ pub use app::*;
 
 #[cfg(not(all(target_os = "macos", feature = "metal")))]
 mod app {
-    use crate::chat;
+    use crate::{chat, roles};
     use clap::Parser;
 
     /// Brain Lab · online memory experiments with CPU cues
@@ -20,12 +21,15 @@ mod app {
         Chat(chat::ChatArgs),
         /// Measure long-term recall, corrections, reasoning and restart behavior
         ChatEval(chat::eval::EvalArgs),
+        /// Learn word roles in synthetic utterances without the chat parser
+        RoleEval(roles::RoleArgs),
     }
 
     pub(super) fn run() -> Result<(), Box<dyn std::error::Error>> {
         match Command::parse() {
             Command::Chat(args) => chat::run(args)?,
             Command::ChatEval(args) => chat::eval::run(args)?,
+            Command::RoleEval(args) => roles::run(args)?,
         }
         Ok(())
     }

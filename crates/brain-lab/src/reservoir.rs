@@ -55,11 +55,27 @@ impl Reservoir {
     }
 
     pub fn present(&mut self, patterns: &[Vec<u32>], ticks: u32) -> brain_core::Result<()> {
-        // Drain Metal's temporary objects between prompts in long sessions.
-        objc::rc::autoreleasepool(|| self.simulate(patterns, ticks))
+        self.observe_tokens(patterns, ticks, |_, _| {})
     }
 
-    fn simulate(&mut self, patterns: &[Vec<u32>], ticks: u32) -> brain_core::Result<()> {
+    /// Start from rest once and observe input and middle activity at each
+    /// word boundary. The caller decides which observations to retain.
+    pub fn observe_tokens(
+        &mut self,
+        patterns: &[Vec<u32>],
+        ticks: u32,
+        mut observe: impl FnMut(&[f32], &[f32]),
+    ) -> brain_core::Result<()> {
+        // Drain Metal's temporary objects between prompts in long sessions.
+        objc::rc::autoreleasepool(|| self.simulate(patterns, ticks, &mut observe))
+    }
+
+    fn simulate(
+        &mut self,
+        patterns: &[Vec<u32>],
+        ticks: u32,
+        observe: &mut impl FnMut(&[f32], &[f32]),
+    ) -> brain_core::Result<()> {
         let (b, d, k) = (&mut self.brain, &self.device, &self.kernels);
         b.ensure_sparse_valid(d, k)?;
         b.reset_dynamics(d, k)?;
@@ -74,6 +90,8 @@ impl Reservoir {
                 b.update_traces(d, k, b.stdp.trace_decay)?;
                 b.tick += 1;
             }
+            let traces = b.trace.as_slice();
+            observe(&traces[b.input_zone.clone()], &traces[b.network_zone.clone()]);
         }
         Ok(())
     }
