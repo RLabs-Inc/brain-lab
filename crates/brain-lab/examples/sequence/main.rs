@@ -40,6 +40,13 @@ enum Command {
         #[arg(long)]
         timing_credit: bool,
     },
+    /// Change sentence length and measure transfer between learned forms
+    Forms {
+        #[arg(long,default_value_t=1,value_parser=clap::value_parser!(u32).range(1..))]
+        seeds: u32,
+        #[arg(long)]
+        json: bool,
+    },
     /// Test learning two unfamiliar names in the same utterance
     Credit {
         #[arg(long,default_value_t=1,value_parser=clap::value_parser!(u32).range(1..))]
@@ -292,6 +299,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 Credit::Uniform
             };
             return speak::run(args.seed, speak::Predictor::Relay(Relay::with_credit(rule)));
+        }
+        Some(Command::Forms { seeds, json }) => {
+            return eval::continuation::relay::forms::run(args.seed, seeds, json)
         }
         Some(Command::Credit { seeds, json }) => {
             return eval::continuation::relay::run(args.seed, seeds, json, true)

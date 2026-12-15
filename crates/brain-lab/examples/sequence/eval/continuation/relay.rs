@@ -1,5 +1,6 @@
 //! Teach several names once, then ask about both directions and every cue.
 //! The two teachers, shuffled lessons and label permutations live here only.
+pub(crate) mod forms;
 mod models;
 use super::{
     generate, random_frame, support::exchange, Exchange, Frame, Generation, Replies, Score, World,
@@ -109,14 +110,25 @@ impl Probes {
     fn check(&mut self, models: &[Model; 4], w: &World, make: impl Fn(bool) -> Exchange) {
         let a = make(false);
         let b = make(true);
+        self.check_prompt(models, w, &a.prompt, &a, &b);
+    }
+
+    fn check_prompt(
+        &mut self,
+        models: &[Model; 4],
+        w: &World,
+        prompt: &[Frame],
+        a: &Exchange,
+        b: &Exchange,
+    ) {
         assert_eq!(a.prompt, b.prompt);
         assert_ne!(a.replies[0], b.replies[0]);
         let mut ok = true;
         for (i, n) in models.iter().enumerate() {
-            let expected = if i % 2 == 0 { &a } else { &b };
+            let expected = if i % 2 == 0 { a } else { b };
             ok &= self
                 .raw
-                .score(ask(n, &a.prompt, w), Some(&expected.replies[i / 2]));
+                .score(ask(n, prompt, w), Some(&expected.replies[i / 2]));
         }
         self.joint += usize::from(ok);
     }
@@ -150,7 +162,13 @@ struct Scores {
     reordered: Replies,
 }
 
-fn train(w: &World, kind: Kind, teacher: usize, stats: &mut Scores) -> Model {
+fn train(
+    w: &World,
+    kind: Kind,
+    teacher: usize,
+    stats: &mut Scores,
+    form: impl Fn(&Exchange) -> Vec<Frame>,
+) -> Model {
     let mut n = Model::new(kind);
     if kind != Kind::Frozen {
         for (i, l) in w.lessons.iter().enumerate() {
@@ -160,16 +178,17 @@ fn train(w: &World, kind: Kind, teacher: usize, stats: &mut Scores) -> Model {
                 i
             };
             let answer = &w.lessons[j].replies[teacher];
+            let prompt = form(l);
             stats
                 .online_replies
-                .score(ask(&n, &l.prompt, w), Some(answer));
-            lesson(&mut n, &l.prompt, answer, w.stop, Some(&mut stats.online));
+                .score(ask(&n, &prompt, w), Some(answer));
+            lesson(&mut n, &prompt, answer, w.stop, Some(&mut stats.online));
         }
     }
     for l in &w.probes {
         stats
             .held
-            .score(ask(&n, &l.prompt, w), Some(&l.replies[teacher]));
+            .score(ask(&n, &form(l), w), Some(&l.replies[teacher]));
     }
     n
 }
@@ -294,7 +313,8 @@ fn compare(s: &Study, method: Kind, credit: bool) -> Run {
         joint_lesson: credit.then(JointLesson::default),
         ..Scores::default()
     };
-    let base = std::array::from_fn(|t| train(&s.world, method, t, &mut stats));
+    let base =
+        std::array::from_fn(|t| train(&s.world, method, t, &mut stats, |l| l.prompt.to_vec()));
     for cue in 0..4 {
         let template = s.template(cue);
         for reverse in [false, true] {
