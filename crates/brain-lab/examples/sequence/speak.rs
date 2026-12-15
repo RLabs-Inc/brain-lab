@@ -1,6 +1,6 @@
 //! Free generation and a minimal text host. No special marker within a line.
 use super::{encode, Frame};
-use brain_core::sequence::delay::{DelayCircuit, Support, WINDOW};
+use brain_core::sequence::delay::{relay::Relay, DelayCircuit, Support, WINDOW};
 use std::{
     collections::BTreeMap,
     io::{self, BufRead, IsTerminal, Write},
@@ -68,10 +68,41 @@ impl From<Gate> for Support {
     }
 }
 
+pub(super) enum Predictor {
+    Delay(DelayCircuit, Support),
+    Relay(Relay),
+}
+
+impl Default for Predictor {
+    fn default() -> Self {
+        Self::Delay(DelayCircuit::default(), Support::Open)
+    }
+}
+
+impl Predictor {
+    fn predict(&self, prior: &[Frame]) -> Option<Frame> {
+        match self {
+            Self::Relay(n) => n.predict(prior),
+            Self::Delay(n, gate) => n.predict_with(prior, *gate),
+        }
+    }
+    fn observe(&mut self, prior: &[Frame], next: Frame) {
+        match self {
+            Self::Relay(n) => n.observe(prior, next),
+            Self::Delay(n, _) => n.observe(prior, next),
+        }
+    }
+    fn recruited(&self) -> usize {
+        match self {
+            Self::Relay(n) => n.recruited(),
+            Self::Delay(n, _) => n.recruited(),
+        }
+    }
+}
+
 #[derive(Default)]
 struct Speaker {
-    support: Support,
-    network: DelayCircuit,
+    network: Predictor,
     vocabulary: BTreeMap<Frame, String>,
 }
 
@@ -104,9 +135,7 @@ impl Speaker {
             new.insert(code, word.to_string());
         }
         if query.is_some() {
-            let response = generate(&history, stop, |x| {
-                self.network.predict_with(x, self.support)
-            });
+            let response = generate(&history, stop, |x| self.network.predict(x));
             for word in response.words {
                 match self.vocabulary.get(&word) {
                     Some(text) => write!(out, "{text:?} ")?,
@@ -129,7 +158,7 @@ impl Speaker {
         let mut silent = 0;
         for (i, &event) in history.iter().enumerate() {
             let prior = &history[..i];
-            match self.network.predict_with(prior, self.support) {
+            match self.network.predict(prior) {
                 Some(guess) if guess == event => right += 1,
                 Some(_) => wrong += 1,
                 None => silent += 1,
@@ -145,9 +174,12 @@ impl Speaker {
     }
 }
 
-pub(super) fn run(seed: u64, gate: Gate) -> std::result::Result<(), Box<dyn std::error::Error>> {
+pub(super) fn run(
+    seed: u64,
+    network: Predictor,
+) -> std::result::Result<(), Box<dyn std::error::Error>> {
     let mut speaker = Speaker {
-        support: gate.into(),
+        network,
         ..Speaker::default()
     };
     let input = io::stdin();

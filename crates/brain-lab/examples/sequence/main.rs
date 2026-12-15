@@ -34,6 +34,8 @@ enum Command {
         #[arg(long, value_enum, default_value_t=speak::Gate::Open)]
         support: speak::Gate,
     },
+    /// Learn associations across positions. Use > for a read-only continuation
+    Relay,
     /// Vary the background experience before teaching one new word
     Exposure {
         #[arg(long,default_value_t=1,value_parser=clap::value_parser!(u32).range(1..))]
@@ -258,7 +260,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = Args::parse();
     let listen = matches!(args.command, Some(Command::Listen));
     let memory = match args.command {
-        Some(Command::Speak { support }) => return speak::run(args.seed, support),
+        Some(Command::Speak { support }) => {
+            return speak::run(
+                args.seed,
+                speak::Predictor::Delay(Default::default(), support.into()),
+            )
+        }
+        Some(Command::Relay) => {
+            return speak::run(args.seed, speak::Predictor::Relay(Default::default()))
+        }
         Some(Command::Exposure { seeds, json }) => {
             return eval::continuation::exposure::run(args.seed, seeds, json)
         }
