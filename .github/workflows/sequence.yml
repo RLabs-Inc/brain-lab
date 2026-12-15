@@ -29,7 +29,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Check recruitment, turn isolation and rollback
-        run: cargo test --locked -p brain-core sequence::
+        run: "cargo test --locked -p brain-core sequence::"
       - name: Measure predictions before each observed word
         run: cargo test --locked -p brain-lab --no-default-features --example sequence -- --nocapture
       - name: Reproduce the published counts independently of timing
