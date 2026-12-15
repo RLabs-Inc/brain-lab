@@ -82,6 +82,10 @@ impl Reservoir {
         &self.brain.trace.as_slice()[self.brain.network_zone.clone()]
     }
 
+    pub(crate) fn weights_for_audit(&self) -> &[f32] {
+        self.brain.weights.as_slice()
+    }
+
     #[cfg(test)]
     pub fn disconnect_inputs_for_test(&self) -> brain_core::Result<()> {
         self.brain.set_input_weight(&self.device, &self.kernels, 0.0)

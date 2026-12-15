@@ -1,5 +1,7 @@
 //! A growing session, using the chat grammar and checkpoint just like a user.
 //! The answer key lives here and is never passed to Session::turn.
+mod audit;
+
 use super::{checkpoint::Checkpoint, Reply, Session};
 use brain_core::{BrainError, Result};
 use rand::{rngs::StdRng, seq::SliceRandom, SeedableRng};
@@ -10,6 +12,9 @@ use std::time::Instant;
 /// Measure recall, corrections, follow-ups and multi-hop questions across a restart.
 #[derive(Debug, Clone, clap::Args)]
 pub struct EvalArgs {
+    /// Hold questions fixed and test what happens when learned evidence is removed
+    #[arg(long, conflicts_with = "facts")]
+    audit: bool,
     /// Initial facts per session, including relationship links
     #[arg(long, default_value_t = 1000, value_parser = clap::value_parser!(u32).range(12..))]
     facts: u32,
@@ -431,6 +436,10 @@ pub(crate) fn run(args: EvalArgs) -> Result<()> {
         .checked_add(u64::from(args.seeds - 1))
         .ok_or_else(|| BrainError::InvalidConfig("chat-eval seed range overflows u64".into()))?;
     for offset in 0..args.seeds {
+        if args.audit {
+            audit::run(args.seed + u64::from(offset), args.spiking, args.json)?;
+            continue;
+        }
         let report = evaluate(
             args.seed + u64::from(offset),
             args.facts as usize,

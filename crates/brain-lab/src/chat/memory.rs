@@ -50,6 +50,7 @@ fn pattern(seed: u64, value: &str) -> Pattern {
 struct Spiking {
     network: Reservoir,
     projection: Vec<Cue>,
+    mute_middle_for_audit: bool,
 }
 
 #[cfg(all(target_os = "macos", feature = "metal"))]
@@ -58,6 +59,7 @@ impl Spiking {
         let wiring = digest(seed, b"wiring", &[]);
         Ok(Self {
             network: Reservoir::new(u32::from_le_bytes(wiring[..4].try_into().unwrap()), 0.9)?,
+            mute_middle_for_audit: false,
             projection: (0..MIDDLE)
                 .map(|i| random_bits(seed, b"projection", &[&(i as u32).to_le_bytes()]))
                 .collect(),
@@ -81,7 +83,14 @@ impl Spiking {
             pulse.extend(cells[..10].iter().map(|&(_, i)| i));
         }
         self.network.present(&[pulse], 20)?;
-        Ok(self.project(self.network.middle()))
+        // Even during the intervention, run the full network and the usual
+        // projection. Only the signal crossing this boundary is removed.
+        let activity = if self.mute_middle_for_audit {
+            &[0.0; MIDDLE][..]
+        } else {
+            self.network.middle()
+        };
+        Ok(self.project(activity))
     }
 
     // Signed random projections of the active middle neurons. Similar
@@ -111,7 +120,7 @@ impl Spiking {
     }
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct State {
     schema: u32,
@@ -122,6 +131,20 @@ pub(super) struct State {
     vocabulary: BTreeMap<String, Pattern>,
 }
 
+impl State {
+    pub(super) fn audit_counts(&self) -> (usize, usize) {
+        (self.rows.len(), self.vocabulary.len())
+    }
+
+    pub(super) fn same_addresses_and_vocabulary(&self, other: &Self) -> bool {
+        self.rows.keys().eq(other.rows.keys()) && self.vocabulary == other.vocabulary
+    }
+
+    pub(super) fn clear_rows_for_audit(&mut self) {
+        self.rows.clear();
+    }
+}
+
 pub(super) struct Memory {
     pub(super) state: State,
     #[cfg(all(target_os = "macos", feature = "metal"))]
@@ -129,6 +152,22 @@ pub(super) struct Memory {
 }
 
 impl Memory {
+    pub(super) fn network_weights_for_audit(&self) -> &[f32] {
+        #[cfg(all(target_os = "macos", feature = "metal"))]
+        if let Some(spikes) = &self.spikes {
+            return spikes.network.weights_for_audit();
+        }
+        &[]
+    }
+
+    #[cfg(all(target_os = "macos", feature = "metal"))]
+    pub(super) fn mute_middle_for_audit(&mut self, muted: bool) {
+        self.spikes
+            .as_mut()
+            .expect("Metal audit session")
+            .mute_middle_for_audit = muted;
+    }
+
     pub(super) fn new(seed: u64, spiking: bool) -> Result<Self> {
         Self::restore(State {
             schema: SCHEMA,
