@@ -15,3 +15,22 @@ Require 90% exact paired answers for separately questioned co-taught names, incl
 On 42–44, the extra vote restored all 24 original-position and 24 reversed-role probes. Other cues scored 70/72 in the same role and 71/72 with roles changed. New orders of the joint pair scored 81/84. Uniform and shifted credit both got zero in these five categories. The previous circuit got only the 24 original-position probes. Add a whole-symbol counting implementation before the reserved run to test whether spiking output weights are necessary. Keep the circuit unchanged.
 
 A tiny text example with only one cue stayed silent on the reversed pair even with extra credit. A second example interleaving an opposing cue transferred both names, but still produced a fragment on another query. Keep both examples as demonstrations of the limits.
+
+## Reserved results
+
+[Results by seed](results/relay-credit.jsonl) across 102001–102016. Each hit requires the right complete response under both teachers and both assignments of the new names. “Both” means another cue and the opposite role. The pair column includes one reversed and six other-cue orders per introduction. No exact teaching line earns credit.
+
+| Teaching rule | Same role /128 | Reversed /128 | Other cue /384 | Both /384 | New pair orders /448 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Selected credit | 128 | 128 | 384 | 384 | 448 |
+| Uniform | 0 | 0 | 0 | 0 | 0 |
+| Shifted credit | 0 | 0 | 0 | 0 | 0 |
+| Earlier paired-delay circuit | 128 | 0 | 0 | 0 | 0 |
+| Selected credit with shuffled background | 0 | 0 | 0 | 0 | 0 |
+| Whole-symbol counts with selected credit | 128 | 128 | 384 | 384 | 448 |
+
+The learned choice of which source gets the extra count mattered. Merely adding a count to an adjacent source failed. This result supports assigning credit by prior timing in this limited language. The whole-symbol control got the same result. These examples do not establish a unique advantage from spike-level implementation. The perfect aggregate on these seeds coexists with the development failures above.
+
+On the original background task, selected credit got 7,974/9,216 online complete replies and 7,680/7,680 frozen held-out replies. All 122,880 repeated retention checks in the separate-introduction experiment succeeded. Both uniform and selected credit got all 6,144 pair probes involving separately introduced names in these new worlds. Comparing different seed sets would give a misleading impression about that improvement.
+
+**Refusal still failed.** Selected credit produced 1,024 responses to an unknown name, 1,056 to an unknown cue and 2,048 to a malformed order, each out of 2,048. These probes come from the separately taught copies. Crediting the right input during teaching does not establish that the prompt makes sense.
