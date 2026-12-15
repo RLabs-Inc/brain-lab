@@ -1,6 +1,7 @@
 //! Test free generation on both directions of held-out pairs. Only this evaluator
 //! knows the roles, output alphabet, task boundaries and counterfactual labels.
 mod baselines;
+pub(crate) mod exposure;
 pub(crate) mod support;
 use super::{random_frame, Frame, Result, Score, Turn};
 use crate::speak::{generate, End, Generation};
@@ -13,6 +14,7 @@ use serde::Serialize;
 #[serde(rename_all = "snake_case")]
 enum Method {
     Delay,
+    Shared,
     Singles,
     LastOnly,
     Frozen,
@@ -45,6 +47,7 @@ struct World {
     unknown: Frame,
     stop: Frame,
     novel_label: Frame,
+    alternate_label: Frame,
     names: [(Frame, Frame); 12],
 }
 
@@ -109,6 +112,7 @@ impl World {
             unknown: word(),
             stop: word(),
             novel_label: word(),
+            alternate_label: word(),
             names: std::array::from_fn(|i| (entities[i], labels[i])),
         }
     }

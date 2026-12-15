@@ -34,6 +34,13 @@ enum Command {
         #[arg(long, value_enum, default_value_t=speak::Gate::Open)]
         support: speak::Gate,
     },
+    /// Vary the background experience before teaching one new word
+    Exposure {
+        #[arg(long,default_value_t=1,value_parser=clap::value_parser!(u32).range(1..))]
+        seeds: u32,
+        #[arg(long)]
+        json: bool,
+    },
     /// Test inhibition and one-example learning on unseen words
     Support {
         #[arg(long,default_value_t=1,value_parser=clap::value_parser!(u32).range(1..))]
@@ -252,6 +259,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let listen = matches!(args.command, Some(Command::Listen));
     let memory = match args.command {
         Some(Command::Speak { support }) => return speak::run(args.seed, support),
+        Some(Command::Exposure { seeds, json }) => {
+            return eval::continuation::exposure::run(args.seed, seeds, json)
+        }
         Some(Command::Support { seeds, json }) => {
             return eval::continuation::support::run(args.seed, seeds, json)
         }

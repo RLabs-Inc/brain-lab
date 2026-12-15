@@ -2,7 +2,7 @@
 use super::{Frame, Method, Turn};
 use brain_core::{
     sequence::{
-        delay::{DelayCircuit, WINDOW},
+        delay::{DelayCircuit, Support, WINDOW},
         SequenceMemory, State,
     },
     Result,
@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 type Term = (usize, Frame, Option<(usize, Frame)>);
 type Counts = BTreeMap<Frame, i64>;
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Conditional(BTreeMap<Term, Counts>);
 
 fn terms(prefix: &[Frame], mut visit: impl FnMut(Term)) {
@@ -47,6 +47,7 @@ impl Conditional {
     }
 }
 
+#[derive(Clone)]
 pub(super) enum Learner {
     Delay(DelayCircuit, Method),
     Conditional(Conditional),
@@ -67,6 +68,7 @@ impl Learner {
 
     pub fn predict(&self, x: &[Frame]) -> Option<Frame> {
         match self {
+            Self::Delay(n, Method::Shared) => n.predict_with(x, Support::Shared),
             Self::Delay(n, Method::LastOnly) => n.predict(&x[x.len().saturating_sub(1)..]),
             Self::Delay(n, _) => n.predict(x),
             Self::Recurrent(n) => n.predict(x),

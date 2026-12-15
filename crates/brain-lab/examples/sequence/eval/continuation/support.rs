@@ -9,7 +9,7 @@ const GATES: [Gate; 4] = [Gate::Open, Gate::Adjacent, Gate::Shared, Gate::All];
 
 /// Use an existing cue to make a new question and both possible teaching lines.
 /// No information from this function enters the model except through the line.
-fn exchange(template: &Exchange, a: Name, b: Name) -> Exchange {
+pub(super) fn exchange(template: &Exchange, a: Name, b: Name) -> Exchange {
     let [_, c, _, q] = template.prompt;
     let replies = std::array::from_fn(|teacher| {
         let mut y = template.replies[teacher].clone();

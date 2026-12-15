@@ -36,6 +36,7 @@ fn active(recent: &[Frame], pairs: bool, mut fire: impl FnMut(Contacts)) {
     }
 }
 
+#[derive(Clone)]
 struct Axons([i32; CHANNELS]);
 
 impl Axons {
@@ -98,6 +99,7 @@ impl Support {
 
 /// Local binary teaching on a bank of exact, delayed coincidence detectors.
 /// No token IDs, candidate vocabulary, stored reply strings or teacher labels.
+#[derive(Clone)]
 pub struct DelayCircuit {
     cells: BTreeMap<Contacts, Axons>,
     pairs: bool,
