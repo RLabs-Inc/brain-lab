@@ -1,0 +1,13 @@
+# Is the circuit too small?
+
+## Plan recorded before measurement
+
+Ask two different questions about size. Does a larger population make the same signal easier to read? Does extra space let a circuit remember more experiences? Keep thresholds, number of trials, teaching order and inputs fixed within a seed. Do not tune the cutoff for each width. Use a locked CPU build and fresh seeds 93001–93016. Each seed is one independent world, shared across all sizes. Report losses and plateaus along with gains.
+
+1. [Order circuit](circuit.md). Increase randomly wired hidden cells from 540 to 4,096, 16,384 and 65,536. The smaller wiring is a sample from the same distribution. Each size uses the same random seed, but rows have different lengths, so individual neurons need not match. Report both directions correct at trained timing and with one input spike replaced. Keep separate the original decision margin, direction alone and the familiarity diagnostic. Count unsupported replies when the first word is new. Compare resetting voltage and shifting feedback. More cells may reduce random variability while leaving a systematic shortcut intact.
+2. [Recurrent sequence memory](sequence-memory.md). Keep 180 channels, 20 spikes per event, and the 14-spike cutoff. Allocate 4, 16, 32, 64, 128 and 256 context cells per channel plus one onset cell. This changes available capacity without increasing activity per event. Use a new model per test.
+   - Teach 256 different starts followed by one shared ending. Record acceptance and recall after all attempts. No credit for rejecting a lesson.
+   - Draw 256 different triples from a shuffled grid of 16 starts, eight middle cues and 16 endings. Assign arbitrary independent output patterns. Test final recall of all 256, wrong replies, abstentions, recall among accepted writes, responses on the next 256 untaught triples and behavior with one sensory spike displaced per frame. Compare with exact ordered storage. Make 16 corrections to the earliest lessons, then check every untouched response.
+   - With another empty model alternate two possible endings for an unchanged prefix. Count the first 16 forecast opportunities after a single initial lesson. Also check a distinct start sharing exactly 14 of the 20 original spikes. Extra storage alone should have no effect on these tests.
+
+Count refusals as misses on taught items and report answers separately on untaught items. The criterion for useful capacity is more correct answers after the same workload without more false replies. A gain on recall alone is insufficient evidence for communication, abstraction or online prediction of new continuations. Fixed connection counts and storage exclude vocabulary, evaluator and scratch buffers.
