@@ -1,0 +1,29 @@
+# Can the circuit finish a sentence it has never heard?
+
+## Plan recorded before implementation
+
+The [sequence circuit](sequence-memory.md) could recall taught endings but usually stayed silent on new combinations. Try predicting **a whole new continuation**, including when to stop. Give the learner the next event only after predicting it. On a frozen test, feed each prediction back as the next input. Never supply the correct intermediate words, a target length, a list of possible answers or a second attempt.
+
+### Hypothesis
+
+Some regularities concern **two** earlier events together. For instance, who appears first in a reply might depend on a name and an action. A cell sensitive to both events at two delays can be shared by many utterances. If this works, we should be able to change the convention by changing the examples alone.
+
+Use the same 20 simultaneous spikes out of 180 as before. Save the last 12 frames of activity, reset it at each new line and learn from every event including a line-end symbol. Recruit detectors for each active single delay and each pair of distinct delays. Require all afferent contacts to fire at their delays. During a lesson, add one unit to each active detector's output weights for the observed spikes and subtract one for absent spikes. At prediction, a detector needs exactly 20 positive motor weights. Its weakest positive vote sets its strength. Take the strongest pattern and refuse ties between different patterns. These choices, including the memory window and learning rule, are designed. Which contacts become active and what they predict depend on observations.
+
+This is a discrete neural model with a strong bias toward recurring delayed conjunctions. Exact coincidence can be indexed directly. A conditional frequency table over the same events may be equally good. Test it. The circuit gets spike patterns alone. No word identities, role tags, question labels, answer positions, special transformations, syntax or built-in copy operation. The host supplies whitespace tokenization, line boundaries and the opportunity to continue a prompt. A vocabulary can display only exactly matching patterns.
+
+### Synthetic language
+
+Use 42–44 for development and reserve 97001–97016 for replication. In each world, randomly assign distinct opaque patterns to twelve entities, four cues, a common separator, twelve unrelated output names, connecting words and a stop signal. Inputs are four events, an entity, a cue, a different entity and the separator. The response contains the two translated names separated by one or two connecting words unique to the cue, then stop. For each length, one cue preserves order and one reverses it. The second teacher flips order on **all** cues with the same vocabulary, prompts and teaching order. The code defining this miniature language belongs only to the evaluator.
+
+Randomly arrange the twelve entities on a ring. Train once on all directed pairs at circular distance one through three under every cue. Hold out both directions of every other pair under every cue. Shuffle the 288 lessons and test the 240 held-out prompts without feedback. Each entity occurs equally often in each role and every cue is familiar. No target continuation in the test may occur as a complete training continuation. Repeated fragments are intentional.
+
+### How to falsify the claim
+
+- Score the entire generated reply including the end signal. Count a prompt as paired only if it is right under **both** teachers. Also require both directions of a pair under both teachers for the group score. Report frozen replay separately. Stop after 12 predictions and count truncation as failure.
+- Measure online word forecasts over *all* events and complete free generations before each lesson, separately from post-training tests. Distinguish errors, silence, partial replies and truncation. No learning from guesses.
+- Check a new name, a new cue, swapping the two adjacent middle events and inserting an extra event between cue and second name. Count every unsupported reply, including partial output. Also test prefixing one extra event before an otherwise supported prompt as a separate robustness check.
+- Compare single delays, keeping only the latest event after training, no learning, shuffled whole replies within each cue, the earlier recurrent circuit, latest full-prefix lookup and a whole-symbol frequency table with the same one- and two-delay predictors. Keep shuffled output words and lengths intact. For controls that cannot learn, score frozen probes only.
+- Require at least 90% of held-out groups under both teachers and a lead of at least 20 percentage points over single delays, shuffled labels, frozen, last-only and full-prefix lookup to claim a contribution from the delayed pairs. A useful dialogue candidate **also** needs fewer than 1% unsupported replies in each category. Record these as separate gates. A tie with the conditional table gives no evidence of a neural advantage.
+
+A successful result here would demonstrate recombination within a tightly controlled language. All words and all cue conventions have appeared before. It would say little about open-ended language, learning a new word in one shot or retrieving arbitrary facts. Preserve the failures as well as the successes.
