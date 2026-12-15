@@ -35,3 +35,27 @@ Debug CPU, locked dependencies, Rust 1.100.1. Each cell in the last five columns
 For the first teacher, 2/3 large circuits and 0/3 small circuits cleared the additive bound. At the larger size, only 6/9 changed pairs and 13/21 retained pairs passed under **both** teachers. Frozen and cleared-state circuits scored zero pairs. Shifting feedback gave 7/30 at each size. The small circuits answered 1/60 unfamiliar prompts, the large ones 0/60. Neither size handled timing changes or noise well.
 
 **Next diagnostic, specified after seeing those failures.** Keep training and the original response rule fixed. Also score the same motor currents with no minimum margin, keeping silence and ties as abstentions. Repeat both conditions on seeds 2001–2020. Count false responses to unfamiliar symbols as well as recovered pairs. Weak signals may still carry information, but a lower threshold may also force guesses.
+
+## Did the circuit lose the information?
+
+For seeds **2001–2020**, the 4,096-cell circuit made the correct choice on 352/400 familiar prompts, with 48 abstentions. Under the original margin it cleared 8/10 pairs on 13/20 runs. At the lower margin it cleared that bound in all 20 runs. A strict threshold masked substantial information.
+
+| 4,096 hidden cells | Original rule | Direction alone |
+| --- | ---: | ---: |
+| Original pairs / 200 | 156 | 200 |
+| Other teacher / 200 | 140 | 200 |
+| Shift feedback / 200 | 33 | 41 |
+| Frozen / 200 | 0 | 0 |
+| Clear voltage between cues / 200 | 0 | 49 |
+| Short gap / 200 | 2 | 189 |
+| Long gap / 200 | 12 | 191 |
+| One changed input cell / 200 | 1 | 187 |
+| **Answers to unfamiliar inputs / 400** ↓ | **0** | **381** |
+
+The smaller circuit recovered 182/200 original pairs from 91/200, with unfamiliar answers rising from 43 to 362. Knowing which motor has the stronger signal is a poor way to decide **whether** to answer. These are repeated measurements on the same circuits, with interdependent pairs.
+
+## Next control, set before testing on seeds 3001–3020
+
+Separate evidence that the activity is familiar from evidence for a direction. Give each hidden neuron a single bit recording whether it previously took part in a reinforced action. Let p be the fraction of all hidden neurons with that bit. Require more than halfway from p to complete coverage among the currently firing neurons, then use the motor direction. This is a hand-designed gate. It has no access to the input, target, number of words, cue history or teacher's table. It will fail as exposure saturates.
+
+Repeat all comparisons on the new seeds with no threshold search. Also challenge it with one unfamiliar cue in either slot and two copies of a familiar cue. None has a taught answer. Report responses separately. Require improved timing and perturbation tolerance **without increasing unfamiliar answers** before recommending a change to the default rule.

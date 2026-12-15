@@ -96,13 +96,22 @@ impl Circuit {
     /// Mutual inhibition. Fire only when the net signal is strong relative
     /// to the active population. A negative weight inhibits that motor.
     pub fn response(&self) -> Option<Action> {
+        self.motor_choice(0.2)
+    }
+
+    /// Diagnostic only. Discard the minimum margin, still rejecting ties.
+    pub fn direction(&self) -> Option<Action> {
+        self.motor_choice(0.0)
+    }
+
+    fn motor_choice(&self, margin: f32) -> Option<Action> {
         let mut drive = 0.0;
         let mut active = 0;
         for cell in self.hidden.iter().filter(|x| x.fired) {
             drive += cell.outgoing[0].weight - cell.outgoing[1].weight;
             active += 1;
         }
-        if drive.abs() <= 0.2 * active as f32 {
+        if drive.abs() <= margin * active as f32 {
             None
         } else if drive > 0.0 {
             Some(Action::Left)

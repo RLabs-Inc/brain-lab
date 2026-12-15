@@ -151,6 +151,9 @@ struct Score {
     exact: usize,
     pairs: usize,
     abstentions: usize,
+    direction_exact: usize,
+    direction_pairs: usize,
+    direction_abstentions: usize,
     #[serde(skip)]
     complete: [bool; 10],
 }
@@ -165,14 +168,20 @@ fn test(
     let mut score = Score::default();
     for (i, [a, b]) in PAIRS.into_iter().enumerate() {
         let before = score.exact;
+        let before_direction = score.direction_exact;
         for pair in [[a, b], [b, a]] {
             present(n, words, pair, gap, clear)?;
             let prediction = n.response();
+            let direction = n.direction();
+            let target = Some(label(pair, alternate));
             score.abstentions += usize::from(prediction.is_none());
-            score.exact += usize::from(prediction == Some(label(pair, alternate)));
+            score.exact += usize::from(prediction == target);
+            score.direction_abstentions += usize::from(direction.is_none());
+            score.direction_exact += usize::from(direction == target);
         }
         score.complete[i] = score.exact == before + 2;
         score.pairs += usize::from(score.complete[i]);
+        score.direction_pairs += usize::from(score.direction_exact == before_direction + 2);
     }
     Ok(score)
 }
@@ -192,6 +201,7 @@ struct Run {
     long: Score,
     noisy: Score,
     unfamiliar_answers: usize,
+    unfamiliar_directions: usize,
 }
 
 fn trial(seed: u64, hidden: usize) -> Result<Run> {
@@ -220,7 +230,8 @@ fn trial(seed: u64, hidden: usize) -> Result<Run> {
         false,
     )?;
     let reset = test(&mut n, &lesson.words, 1, true, false)?;
-    if frozen.abstentions != 20 || reset.pairs > 3 {
+    let unfamiliar = test(&mut n, &lesson.novel, 1, false, false)?;
+    if frozen.direction_abstentions != 20 || reset.direction_pairs > 3 {
         return Err(BrainError::Task(
             "A circuit control exceeded its mathematical bound".into(),
         ));
@@ -238,7 +249,8 @@ fn trial(seed: u64, hidden: usize) -> Result<Run> {
         short: test(&mut n, &lesson.words, 0, false, false)?,
         long: test(&mut n, &lesson.words, 3, false, false)?,
         noisy: test(&mut n, &lesson.noisy, 1, false, false)?,
-        unfamiliar_answers: 20 - test(&mut n, &lesson.novel, 1, false, false)?.abstentions,
+        unfamiliar_answers: 20 - unfamiliar.abstentions,
+        unfamiliar_directions: 20 - unfamiliar.direction_abstentions,
     })
 }
 
@@ -305,6 +317,8 @@ mod tests {
         let r = trial(23, 540)?;
         assert_eq!(r.frozen.abstentions, 20);
         assert!(r.reset.pairs <= 3);
+        assert!(r.learned.direction_pairs >= r.learned.pairs);
+        assert!(r.unfamiliar_directions >= r.unfamiliar_answers);
         assert_eq!(
             serde_json::to_string(&r).unwrap(),
             serde_json::to_string(&trial(23, 540)?).unwrap()
