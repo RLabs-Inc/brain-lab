@@ -1,5 +1,6 @@
 """Replay the published CPU experiments and compare every non-resource metric."""
 
+import argparse
 import json
 from pathlib import Path
 import subprocess
@@ -34,7 +35,14 @@ def check(report, command, start, seeds, widths=None):
     print(f"{report} reproduced across {seeds} seeds", flush=True)
 
 
-if __name__ == "__main__":
+def replay_relay():
+    check("relay", "relay-eval", 101001, 16)
+    check("relay-credit", "credit", 102001, 16)
+    check("relay-forms", "forms", 103001, 16)
+    check("relay-practice", "practice", 104001, 16)
+
+
+def replay_sequence():
     check("continuation", "continue-eval", 97001, 16)
     check("continuation-support", "support", 98001, 16)
     check("continuation-exposure", "exposure", 99001, 8)
@@ -44,3 +52,12 @@ if __name__ == "__main__":
     check("sequence-layout", "layout", 95001, 8)
     check("sequence-boundary", "boundary", 96001, 8)
     check("pulse-scale", "circuit-eval", 93001, 16, [540, 4096, 16384, 65536])
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--group", choices=("all", "sequence", "relay"), default="all")
+    group = parser.parse_args().group
+    if group in ("all", "relay"):
+        replay_relay()
+    if group in ("all", "sequence"):
+        replay_sequence()
