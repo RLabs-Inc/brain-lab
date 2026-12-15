@@ -340,11 +340,12 @@ mod tests {
 
     #[test]
     fn disable_color_produces_plain_text() {
-        COLOR_ENABLED.store(true, Ordering::Relaxed);
-        assert!(is_color_enabled());
-        disable_color();
-        assert!(!is_color_enabled());
-        assert_eq!(red("test"), "test");
-        assert!(!red("test").contains("\x1b"));
+        with_color(|| {
+            assert!(is_color_enabled());
+            disable_color();
+            assert!(!is_color_enabled());
+            assert_eq!(red("test"), "test");
+            assert!(!red("test").contains("\x1b"));
+        });
     }
 }
