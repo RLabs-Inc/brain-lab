@@ -7,6 +7,7 @@ use serde::Serialize;
 use std::{mem::size_of, time::Instant};
 
 pub(super) mod boundary;
+pub(super) mod continuation;
 pub(super) mod layout;
 pub(super) mod scale;
 pub(super) mod structure;

@@ -27,3 +27,11 @@ Randomly arrange the twelve entities on a ring. Train once on all directed pairs
 - Require at least 90% of held-out groups under both teachers and a lead of at least 20 percentage points over single delays, shuffled labels, frozen, last-only and full-prefix lookup to claim a contribution from the delayed pairs. A useful dialogue candidate **also** needs fewer than 1% unsupported replies in each category. Record these as separate gates. A tie with the conditional table gives no evidence of a neural advantage.
 
 A successful result here would demonstrate recombination within a tightly controlled language. All words and all cue conventions have appeared before. It would say little about open-ended language, learning a new word in one shot or retrieving arbitrary facts. Preserve the failures as well as the successes.
+
+## Development observations
+
+The first run exposed a capacity refusal in the previous recurrent circuit. Keep its 256 context slots per channel. Count every refused event, then advance the activity without learning that event. There were 4,592 refused updates across the six development streams. The full-prefix table supplies a second reference without this capacity limit.
+
+On seeds 42–44 the new circuit generated 1,440/1,440 exact held-out replies across both teachers, including stop. All 360 groups passed. Single delays, frozen, shuffled, last-only, recurrent and prefix lookup scored zero groups. **The whole-symbol conditional table tied the circuit**. On the same prompts with one unknown first name there were 720 partial replies. A new cue gave silence, but reordering the middle events or inserting one unknown event each elicited 1,440/1,440 responses. The circuit only got 683/1,728 complete replies on the first encounter before training on that line. Proceed unchanged to the reserved worlds.
+
+The shuffled control scores its online responses against the observed stream and its frozen replay against the intended teacher. The last-only control reads only the most recent event after training on entire histories. Report its online numbers as restricted forecasts with full-history updates. A stop alone on an unsupported prompt counts as an answer. A silent response after emitting any words counts as partial.

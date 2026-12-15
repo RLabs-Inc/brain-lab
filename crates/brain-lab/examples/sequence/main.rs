@@ -1,5 +1,6 @@
 //! Experimental CPU sequence memory, independent of the dialogue interpreter.
 mod eval;
+mod speak;
 
 use brain_core::sequence::{
     Frame, GrowingMemory, Recycling, SequenceMemory, State, ACTIVE, CHANNELS,
@@ -27,6 +28,15 @@ struct Args {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Teach with full lines. Start a query with > for a read-only continuation
+    Speak,
+    /// Generate unseen full replies under two different teaching conventions
+    ContinueEval {
+        #[arg(long,default_value_t=1,value_parser=clap::value_parser!(u32).range(1..))]
+        seeds: u32,
+        #[arg(long)]
+        json: bool,
+    },
     /// Learn one word at a time from plain lines and show prior forecasts
     Listen,
     /// Teach explicit outcomes with a shared pool of context cells
@@ -230,6 +240,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = Args::parse();
     let listen = matches!(args.command, Some(Command::Listen));
     let memory = match args.command {
+        Some(Command::Speak) => return speak::run(args.seed),
+        Some(Command::ContinueEval { seeds, json }) => {
+            return eval::continuation::run(args.seed, seeds, json)
+        }
         Some(Command::Eval { seeds, json }) => return eval::run(args.seed, seeds, json),
         Some(Command::Structure { seeds, json }) => {
             return eval::structure::run(args.seed, seeds, json)
