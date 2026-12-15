@@ -34,6 +34,13 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Compare sensory and motor channel counts at a fixed middle budget
+    Layout {
+        #[arg(long,default_value_t=1,value_parser=clap::value_parser!(u32).range(1..))]
+        seeds: u32,
+        #[arg(long)]
+        json: bool,
+    },
     /// Vary context cells per channel while holding all lessons fixed
     Scale {
         #[arg(long,default_value_t=1,value_parser=clap::value_parser!(u32).range(1..))]
@@ -187,6 +194,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     if let Some(Command::Structure { seeds, json }) = args.command {
         return eval::structure::run(args.seed, seeds, json);
+    }
+    if let Some(Command::Layout { seeds, json }) = args.command {
+        return eval::layout::run(args.seed, seeds, json);
     }
     if let Some(Command::Scale { seeds, json }) = args.command {
         return eval::scale::run(args.seed, seeds, json);

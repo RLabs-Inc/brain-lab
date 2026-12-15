@@ -27,3 +27,12 @@ On development hardware, 16 fresh seeds produced these aggregate counts. The sam
 The fixed allocator could use only eight cells per ending channel even when other columns were empty. Growth increased utilization. Every pooled circuit with pruning recycled 1,120 cells. It gained 896 recent answers at the cost of exactly 896 earlier answers across the 16 runs. Repeating an early lesson refreshed its age but did not protect it permanently. All arms declined every swapped ending.
 
 **Pruning traded old memories for new ones.** This is a reason to keep recycling optional. It is unsafe to assume that age alone tells us what can be forgotten. A larger pool and an explicit table both retained everything on this small workload. A pooled model also has indexing, age and dependency metadata. The implementation stages a copy during teaching for rollback, so peak memory can exceed the persistent storage reported in the data.
+
+## Reproduce
+
+```sh
+cargo run --locked --no-default-features -p brain-lab --example sequence -- structure --seed 94001 --seeds 16 --json
+cargo test --locked -p brain-core sequence::plastic
+```
+
+[Per-seed counts](results/structure.jsonl) include allocation sizes from the version supporting wider sensor and output banks. Switching from a fixed bitset to a sparse motor contact list reproduced all prior counts. With this representation the full growth-only arm retained around 315 KB, compared with 104 KB for uniform allocation, 165 KB for the recycling arm and 11 KB for the table. Different spare capacity in the backing vectors affects these sizes. The [allocator](../crates/brain-core/src/sequence/plastic.rs) protects active ancestors and the current lesson. Tied ages select the lowest cell ID. A failed update rolls back all growth and evictions.

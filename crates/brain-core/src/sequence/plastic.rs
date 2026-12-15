@@ -1,6 +1,6 @@
 //! A bounded alternative allocator for explicit sequence teaching.
 //! Context IDs stay stable until a leaf cell is deliberately reassigned.
-use super::{decode, Axon, Cell, Frame, Population, CHANNELS, NONE, THRESHOLD};
+use super::{Frame, Population, ACTIVE, CHANNELS, NONE, THRESHOLD};
 use crate::{BrainError, Result};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -11,8 +11,10 @@ pub enum Recycling {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Node {
-    cell: Cell,
-    column: u8,
+    incoming: Population,
+    // Store sparse motor contacts, allowing width independent of the sensory bank.
+    outgoing: Population,
+    column: u16,
     // Count downstream context cells. Motor contacts are intentionally
     // excluded, so reusing a leaf can erase a learned output.
     dependents: u16,
@@ -23,6 +25,7 @@ struct Node {
 pub struct GrowingMemory {
     nodes: Vec<Node>,
     columns: Vec<Vec<u16>>,
+    outputs: usize,
     limit: usize,
     recycling: Recycling,
     lesson: u64,
@@ -31,26 +34,40 @@ pub struct GrowingMemory {
 
 impl GrowingMemory {
     pub fn new(limit: usize, recycling: Recycling) -> Result<Self> {
-        if limit == 0 || limit > NONE as usize - CHANNELS {
-            return Err(BrainError::InvalidConfig(format!(
-                "Context pool must hold 1 to {} cells",
-                NONE as usize - CHANNELS
-            )));
+        Self::with_layout(CHANNELS, CHANNELS, limit, recycling)
+    }
+
+    /// Input channels own one onset cell each. Context cells are drawn
+    /// from the shared limit. Output IDs have their own independent range.
+    pub fn with_layout(
+        inputs: usize,
+        outputs: usize,
+        limit: usize,
+        recycling: Recycling,
+    ) -> Result<Self> {
+        if !(ACTIVE..=NONE as usize).contains(&inputs)
+            || !(ACTIVE..=NONE as usize).contains(&outputs)
+            || limit == 0
+            || limit > NONE as usize - inputs
+        {
+            return Err(BrainError::InvalidConfig(
+                "Need at least 20 inputs and outputs and room for the pool within 16-bit IDs"
+                    .into(),
+            ));
         }
-        let nodes = (0..CHANNELS)
+        let nodes = (0..inputs)
             .map(|i| Node {
-                cell: Cell {
-                    incoming: Population::EMPTY,
-                    outgoing: Axon::default(),
-                },
-                column: i as u8,
+                incoming: Population::EMPTY,
+                outgoing: Population::EMPTY,
+                column: i as u16,
                 dependents: 0,
                 last_lesson: 0,
             })
             .collect();
         Ok(Self {
             nodes,
-            columns: vec![Vec::new(); CHANNELS],
+            columns: vec![Vec::new(); inputs],
+            outputs,
             limit,
             recycling,
             lesson: 0,
@@ -59,7 +76,7 @@ impl GrowingMemory {
     }
 
     pub fn recruited(&self) -> usize {
-        self.nodes.len() - CHANNELS
+        self.nodes.len() - self.columns.len()
     }
     pub fn recycled(&self) -> u64 {
         self.recycled
@@ -76,12 +93,35 @@ impl GrowingMemory {
     }
 
     pub fn predict(&self, events: &[Frame]) -> Option<Frame> {
-        let (first, rest) = events.split_first()?;
-        let mut current = Self::onset(*first);
-        for &event in rest {
+        let code = self.forecast(events.iter().map(|f| f.0.map(u16::from)))?;
+        if code[ACTIVE - 1] as usize >= CHANNELS {
+            return None;
+        }
+        Some(Frame(code.map(|i| i as u8)))
+    }
+
+    /// Forecast from sorted, distinct channel IDs without the text decoder.
+    pub fn predict_sparse(&self, events: &[[u16; ACTIVE]]) -> Option<[u16; ACTIVE]> {
+        self.forecast(events.iter().copied())
+    }
+
+    fn valid(code: &[u16; ACTIVE], width: usize) -> bool {
+        (code[ACTIVE - 1] as usize) < width && code.windows(2).all(|p| p[0] < p[1])
+    }
+
+    fn forecast(&self, mut events: impl Iterator<Item = [u16; ACTIVE]>) -> Option<[u16; ACTIVE]> {
+        let first = events.next()?;
+        if !Self::valid(&first, self.columns.len()) {
+            return None;
+        }
+        let mut current = Population(first);
+        for event in events {
+            if !Self::valid(&event, self.columns.len()) {
+                return None;
+            }
             let mut next = Population::EMPTY;
             let mut count = 0;
-            for ch in event.0 {
+            for ch in event {
                 if let Match::Hit(id) = self.winner(ch, current) {
                     next.0[count] = id;
                     count += 1;
@@ -90,42 +130,73 @@ impl GrowingMemory {
             if count < THRESHOLD {
                 return None;
             }
-            // The population coincidence kernel expects increasing IDs.
             next.0[..count].sort_unstable();
             current = next;
         }
-        decode(current.fired().map(|id| self.nodes[id].cell.outgoing))
+        let mut drive = vec![0u8; self.outputs];
+        for id in current.fired() {
+            for ch in self.nodes[id].outgoing.fired() {
+                drive[ch] += 1;
+            }
+        }
+        let mut code = [0; ACTIVE];
+        let mut count = 0;
+        for (i, active) in drive.into_iter().enumerate() {
+            if active as usize >= THRESHOLD {
+                *code.get_mut(count)? = i as u16;
+                count += 1;
+            }
+        }
+        (count == ACTIVE).then_some(code)
     }
 
-    /// Stage one lesson so failure at any depth rolls back births, motor
-    /// writes, age changes, dependent counts and possible evictions together.
     pub fn teach(&mut self, events: &[Frame], output: Frame) -> Result<()> {
-        let (first, rest) = events
-            .split_first()
+        self.learn(
+            events.iter().map(|f| f.0.map(u16::from)),
+            output.0.map(u16::from),
+        )
+    }
+
+    /// Sparse events must be sorted, distinct and within their channel bank.
+    pub fn teach_sparse(&mut self, events: &[[u16; ACTIVE]], output: [u16; ACTIVE]) -> Result<()> {
+        self.learn(events.iter().copied(), output)
+    }
+
+    /// Stage one lesson so any failure rolls back recruitment, writes,
+    /// age changes, dependent counts and possible evictions together.
+    fn learn(
+        &mut self,
+        mut events: impl Iterator<Item = [u16; ACTIVE]>,
+        output: [u16; ACTIVE],
+    ) -> Result<()> {
+        let first = events
+            .next()
             .ok_or_else(|| BrainError::InvalidConfig("Empty lesson".into()))?;
+        let invalid = || BrainError::InvalidConfig("Invalid sparse event".into());
+        if !Self::valid(&first, self.columns.len()) || !Self::valid(&output, self.outputs) {
+            return Err(invalid());
+        }
         let mut staged = self.clone();
         staged.lesson += 1;
-        let mut current = Self::onset(*first);
-        for &event in rest {
+        let mut current = Population(first);
+        for event in events {
+            if !Self::valid(&event, self.columns.len()) {
+                return Err(invalid());
+            }
             current = staged.advance(event, current)?;
         }
-        let axon = Axon::connect(output);
         for id in current.fired() {
-            staged.nodes[id].cell.outgoing = axon;
+            staged.nodes[id].outgoing = Population(output);
         }
         *self = staged;
         Ok(())
     }
 
-    fn onset(first: Frame) -> Population {
-        Population(first.0.map(u16::from))
-    }
-
-    fn winner(&self, column: u8, recent: Population) -> Match {
+    fn winner(&self, column: u16, recent: Population) -> Match {
         let mut best = THRESHOLD - 1;
         let mut choice = Match::Missing;
         for &id in &self.columns[column as usize] {
-            let drive = self.nodes[id as usize].cell.incoming.drive(&recent);
+            let drive = self.nodes[id as usize].incoming.drive(&recent);
             if drive > best {
                 choice = Match::Hit(id);
                 best = drive;
@@ -136,13 +207,13 @@ impl GrowingMemory {
         choice
     }
 
-    fn advance(&mut self, event: Frame, previous: Population) -> Result<Population> {
+    fn advance(&mut self, event: [u16; ACTIVE], previous: Population) -> Result<Population> {
         let mut next = Population::EMPTY;
         let mut count = 0;
         let mut grow = Vec::new();
         // Protect every winner before selecting any victims. Otherwise a new
         // early column might recycle a later winner on the same event.
-        for ch in event.0 {
+        for ch in event {
             match self.winner(ch, previous) {
                 Match::Hit(id) => {
                     self.nodes[id as usize].last_lesson = self.lesson;
@@ -169,12 +240,10 @@ impl GrowingMemory {
         Ok(next)
     }
 
-    fn recruit(&mut self, column: u8, incoming: Population) -> Option<u16> {
+    fn recruit(&mut self, column: u16, incoming: Population) -> Option<u16> {
         let node = Node {
-            cell: Cell {
-                incoming,
-                outgoing: Axon::default(),
-            },
+            incoming,
+            outgoing: Population::EMPTY,
             column,
             dependents: 0,
             last_lesson: self.lesson,
@@ -190,11 +259,11 @@ impl GrowingMemory {
                 .nodes
                 .iter()
                 .enumerate()
-                .skip(CHANNELS)
+                .skip(self.columns.len())
                 .filter(|(_, n)| n.dependents == 0 && n.last_lesson < self.lesson)
                 .min_by_key(|(i, n)| (n.last_lesson, *i))?;
             self.columns[old.column as usize].retain(|&i| i as usize != id);
-            for pre in old.cell.incoming.fired() {
+            for pre in old.incoming.fired() {
                 self.nodes[pre].dependents -= 1;
             }
             self.nodes[id] = node;
@@ -218,7 +287,6 @@ enum Match {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sequence::ACTIVE;
 
     fn frame(offset: u8) -> Frame {
         Frame::new(std::array::from_fn(|i| offset + i as u8)).unwrap()
@@ -231,17 +299,17 @@ mod tests {
         for (column, ids) in n.columns.iter().enumerate() {
             for &id in ids {
                 let id = id as usize;
-                assert!(id >= CHANNELS && !indexed[id]);
+                assert!(id >= n.columns.len() && !indexed[id]);
                 indexed[id] = true;
                 let neuron = n.nodes[id];
                 assert_eq!(neuron.column as usize, column);
-                for pre in neuron.cell.incoming.fired() {
+                for pre in neuron.incoming.fired() {
                     assert_ne!(pre, id);
                     incoming_count[pre] += 1;
                 }
             }
         }
-        assert!(indexed[CHANNELS..].iter().all(|x| *x));
+        assert!(indexed[n.columns.len()..].iter().all(|x| *x));
         for (node, expected) in n.nodes.iter().zip(incoming_count) {
             assert_eq!(node.dependents, expected);
         }
