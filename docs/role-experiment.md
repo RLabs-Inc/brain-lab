@@ -51,3 +51,55 @@ target/debug/brain-lab role-eval --spiking --seed 1501 --seeds 10 --json
 ```
 
 Omit `--spiking` to run the word and unordered comparisons on Linux or macOS.
+
+## What transferred?
+
+Here are the [individual runs](results/roles.jsonl) and totals for the ten fresh seeds. Results use the debug build on an Apple M1 Max, Rust 1.100.1. The spiking comparisons use 20 sensory spikes at the start of each 20-tick word and unit-length activity vectors at word boundaries.
+
+| Observation | Correct / 1,280 | Reversal pairs / 640 | Groups / 320 | Abstentions | Shuffled pairs / 640 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Exact word identity | 1,280 | 640 | 320 | 0 | 8 |
+| Unordered words | 320 | 0 | 0 | 640 | 0 |
+| Input traces | 1,278 | 638 | 318 | 0 | 10 |
+| Middle traces | 1,218 | 579 | 274 | 32 | 9 |
+| Sensory connections only | 1,220 | 581 | 275 | 29 | 9 |
+
+Untrained and silent readouts never selected roles. The unordered control can exploit the boundaries of the host window, but it never passed both orders. Reversing all teaching labels flips every signed weight, so the count correct under both teachers equals the original exact count. This checks the signs in the implementation. It adds no independent evidence for a learned rule.
+
+**The supervised readout transfers to new entities and marker combinations.** Direct identity won. The intact network never beat its sensory-only comparison on paired score in these ten runs. The task provides no reason to credit recurrence for this result.
+
+## Teach your own words
+
+```sh
+target/debug/brain-lab roles
+# Or replay a short lesson, then try the same on Metal
+target/debug/brain-lab roles < examples/roles.txt
+target/debug/brain-lab roles --spiking < examples/roles.txt
+```
+
+Type a phrase by itself for a prediction. Add `=>` and two different words from the phrase to teach. Each label must occur exactly once. Tokens are whitespace-separated, case-sensitive and include punctuation. Brackets give one-based positions. Nothing is saved. The [session](../crates/brain-lab/src/roles/session.rs) measures the response **before** applying that lesson. It uses the [same local rule](../crates/brain-lab/src/roles.rs) as the benchmark.
+
+```text
+> ka Ivo Lia tu
+?
+> ka Mira Sol tu => Mira Sol
+before lesson  ?
+> ka Ivo Lia tu
+Ivo [2] → Lia [3]
+> Ivo tu ka Lia
+Lia [4] → Ivo [1]
+```
+
+These are demonstration words. Try other symbols. The [full example](../examples/roles.txt) gives the opposite lesson twice. Once cancels the old evidence and twice reverses it. Shared features can affect other answers. This additive behavior differs from replacing a fact in chat.
+
+### Does it know when it has no evidence?
+
+```sh
+for seed in 42 43 44
+do
+  sh examples/unfamiliar.sh --seed "$seed"
+  sh examples/unfamiliar.sh --spiking --seed "$seed"
+done
+```
+
+After one lesson, the [probe](../examples/unfamiliar.sh) asks one positive question and presents 32 phrases made entirely of new tokens. Both paths passed all three positive probes. Direct identities yielded 0/96 answers on the unfamiliar phrases. Middle traces yielded **79/96** (24, 26 and 29). Different words can activate shared neurons. The scorer checks the sign and uniqueness of the extremes but has no calibrated familiarity test. A plausible answer on its own is weak evidence. This experiment stays separate from chat.

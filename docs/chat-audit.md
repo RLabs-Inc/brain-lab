@@ -39,3 +39,7 @@ An answer in `before`, `no_rows` or `no_middle` raises an error even if the answ
 ## What this can establish
 
 If answers track the swap, disappear after row removal and return after restoration, these particular answers depend on stored associations. Losing answers when Metal traces are hidden tests dependence on that signal. The experiment leaves the [parser](chat-grammar.md), relation traversal, random coding, decoding thresholds and wording of replies programmed throughout. It cannot establish that the model learned those rules, that recurrence is necessary, or that the system understands unrestricted English. Several questions share the same two chains, so they provide correlated evidence.
+
+## Measured outcome
+
+In the locked debug build on an Apple M1 Max with Rust 1.100.1, seeds 42–44 produced the same counts with CPU cues and with Metal spike cues. Each backend got **18/18 changed questions right in both worlds**, with zero stale answers. All six unchanged and six missing probes behaved as expected in each world. Removing learned rows left 0/30 replies containing an answer on each backend. Hiding the middle signal on Metal also left 0/30. Every reply returned to its original value on restoration. This tests dependence on the readout and, on Metal, on a working signal. A simpler address function also passed.

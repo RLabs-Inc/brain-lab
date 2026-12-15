@@ -1,5 +1,7 @@
 # Conversational memory measurements
 
+For independent experiments, see the [chat interventions](../chat-audit.md), [role transfer](../role-experiment.md), [continuous Metal diagnostic](../continuous-probe.md) and [order circuit](../circuit.md). Their scores measure different tasks.
+
 These runs used the locked debug build on an Apple M1 Max, with the development profile's optimization level 2 and Rust 1.100.1. Seeds 42, 43 and 44 each drove a fresh backend and a shuffled, synthetic dialogue. The question generator and scoring rules are in the [evaluation guide](../chat-evaluation.md).
 
 Each line in the [CPU report](cpu.jsonl) or [Metal report](metal.jsonl) contains aggregate counts and timings for one run. Neither report contains a conversation or a checkpoint. To collect a new comparison locally, run
