@@ -158,6 +158,28 @@ pub fn run_continuous(
     kernels: &KernelRegistry,
     config: &ContinuousConfig,
 ) -> Result<ContinuousResult, Box<dyn std::error::Error>> {
+    run_with_probe(device, kernels, config, &mut ())
+}
+
+// The diagnostic changes one mechanism at a time while sharing the actual
+// tick order, scoring and reward schedule. Normal runs use the no-op hooks.
+trait RunProbe {
+    fn prepare(&mut self, _brain: &mut ContinuousBrain) {}
+    fn direct_stdp(&self) -> bool {
+        true
+    }
+    fn prediction(&mut self, _input: char, _expected: char, _choice: Option<char>) {}
+    fn finish(&mut self, _brain: &ContinuousBrain) {}
+}
+
+impl RunProbe for () {}
+
+fn run_with_probe(
+    device: &GpuDevice,
+    kernels: &KernelRegistry,
+    config: &ContinuousConfig,
+    probe: &mut impl RunProbe,
+) -> Result<ContinuousResult, Box<dyn std::error::Error>> {
     if config.injection_interval == 0
         || config.observe_interval == 0
         || config.reward_interval == 0
@@ -196,6 +218,8 @@ pub fn run_continuous(
     if let Some(weight) = config.input_weight {
         brain.set_input_weight(device, kernels, weight)?;
     }
+    probe.prepare(&mut brain);
+    let direct_stdp = probe.direct_stdp();
 
     // ── Build text stream ──
     let mut stream = TextStream::new(
@@ -378,7 +402,9 @@ pub fn run_continuous(
         brain.update_traces(device, kernels, brain.stdp.trace_decay)?;
 
         // 3. LEARN: local rules every tick (sparse or dense)
-        brain.stdp_dispatch(device, kernels, use_sparse)?;
+        if direct_stdp {
+            brain.stdp_dispatch(device, kernels, use_sparse)?;
+        }
         brain.eligibility_dispatch(device, kernels, use_sparse)?;
         brain.update_chemistry();
 
@@ -401,6 +427,7 @@ pub fn run_continuous(
                 traces.fill(0.0);
             }
             let snapshot = observer.snapshot(&traces, expected);
+            probe.prediction(injected, expected, snapshot.prediction.predicted_char);
             total_predictions += 1;
             total_abstentions += u64::from(snapshot.prediction.predicted_char.is_none());
             total_correct += u64::from(snapshot.prediction.correct);
@@ -607,6 +634,7 @@ pub fn run_continuous(
     }
 
     // ── Final state ──
+    probe.finish(&brain);
     let final_snapshot = brain.sample_state();
     let metrics = observer.online_metrics();
     let last_separation = last.as_ref().map_or(0.0, |w| w.snapshot.separation);
@@ -689,6 +717,9 @@ pub fn run_continuous(
 // =============================================================================
 // Tests
 // =============================================================================
+
+#[cfg(test)]
+mod probe;
 
 #[cfg(test)]
 mod tests {
