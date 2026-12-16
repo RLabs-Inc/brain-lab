@@ -8,6 +8,8 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::error::Error;
 
+#[cfg(all(target_os = "macos", feature = "metal"))]
+pub(crate) mod dispatch;
 pub(crate) mod live;
 mod timing;
 type Result<T> = std::result::Result<T, Box<dyn Error>>;

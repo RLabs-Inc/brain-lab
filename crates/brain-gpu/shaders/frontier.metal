@@ -71,11 +71,18 @@ kernel void frontier(device const uint *g [[buffer(0)]],
         threadgroup_barrier(mem_flags::mem_threadgroup);
         for (uint j = 0; j < 6; ++j) {
             uint bits = clamped ? stimulus[j] : output[j];
+#ifdef SPLIT_BITS
+            // Each lane owns the directory for its bit of the current word.
+            bits &= 1u << lane;
+            const uint startCandidate = 0, stride = 1;
+#else
+            const uint startCandidate = lane, stride = width;
+#endif
             while (bits) {
                 uint key = 2 * (32*j + ctz(bits));
                 bits &= bits - 1;
                 uint first = g[key], count = g[key+1];
-                for (uint k = lane; k < count; k += width) {
+                for (uint k = startCandidate; k < count; k += stride) {
                     ++candidates;
                     uint a = first + 8*k;
                     bool fires = true;

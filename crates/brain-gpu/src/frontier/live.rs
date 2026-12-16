@@ -1,14 +1,15 @@
 //! CPU recruitment with a resident, GPU-written signed weight and motor
 //! bank. Teaching borrows the entire device model mutably. A batch cannot
 //! outlive its graph or overlap a replacement of its buffers.
-use super::{Batch, Engine, Resident};
+pub mod cycle;
+use super::{submit, Batch, Engine, Kernel, Resident};
 use crate::GpuBuffer;
 use brain_core::{
     frontier::live::{Layout, Update},
     sequence::Frame,
     BrainError, Result,
 };
-use metal::{ComputePipelineState, MTLCommandBufferStatus, MTLSize};
+use metal::{CommandBufferRef, ComputePipelineState, MTLSize};
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Cost {
@@ -65,7 +66,11 @@ fn grow<T: bytemuck::Pod>(
 
 impl Live {
     pub fn new() -> Result<Self> {
-        let engine = Engine::build(true)?;
+        Self::build(Kernel::Live)
+    }
+
+    fn build(kernel: Kernel) -> Result<Self> {
+        let engine = Engine::build(kernel)?;
         let teach = engine.gpu.get_pipeline("teach")?;
         if teach.thread_execution_width() != 32 {
             return Err(invalid("Teaching requires 32 SIMD lanes"));
@@ -116,6 +121,19 @@ impl Live {
     }
 
     pub fn observe(&mut self, ticks: &[Option<Frame>], quiet: bool) -> Result<Cost> {
+        let cost = self.stage(ticks, quiet)?;
+        if cost.update.touched != 0 {
+            objc::rc::autoreleasepool(|| {
+                let cmd = self.resident.engine.gpu.new_command_buffer();
+                self.encode(&cmd, cost.update.touched);
+                submit(&cmd)
+            })?;
+        }
+        self.complete(cost);
+        Ok(cost)
+    }
+
+    fn stage(&mut self, ticks: &[Option<Frame>], quiet: bool) -> Result<Cost> {
         if !self.valid {
             return Err(invalid("Resident update did not complete"));
         }
@@ -155,29 +173,24 @@ impl Live {
         cost.written += 4 * (plan.stats.topology_words + plan.stats.command_words);
         if plan.stats.touched != 0 {
             self.commands.write(plan.commands());
-            objc::rc::autoreleasepool(|| -> Result<()> {
-                let cmd = engine.gpu.new_command_buffer();
-                let enc = cmd.new_compute_command_encoder();
-                enc.set_compute_pipeline_state(&self.teach);
-                enc.set_buffer(0, Some(&self.commands.buffer), 0);
-                enc.set_buffer(1, Some(&self.weights.buffer), 0);
-                enc.set_buffer(2, Some(&motor.buffer), 0);
-                enc.dispatch_thread_groups(
-                    MTLSize::new(plan.stats.touched as u64, 1, 1),
-                    MTLSize::new(32, 1, 1),
-                );
-                enc.end_encoding();
-                cmd.commit();
-                cmd.wait_until_completed();
-                if cmd.status() != MTLCommandBufferStatus::Completed {
-                    return Err(invalid("Teaching kernel failed"));
-                }
-                Ok(())
-            })?;
         }
+        Ok(cost)
+    }
+
+    fn encode(&self, cmd: &CommandBufferRef, touched: usize) {
+        let motor = self.resident.motor.as_ref().unwrap();
+        let enc = cmd.new_compute_command_encoder();
+        enc.set_compute_pipeline_state(&self.teach);
+        enc.set_buffer(0, Some(&self.commands.buffer), 0);
+        enc.set_buffer(1, Some(&self.weights.buffer), 0);
+        enc.set_buffer(2, Some(&motor.buffer), 0);
+        enc.dispatch_thread_groups(MTLSize::new(touched as u64, 1, 1), MTLSize::new(32, 1, 1));
+        enc.end_encoding();
+    }
+
+    fn complete(&mut self, cost: Cost) {
         self.last = cost;
         self.valid = true;
-        Ok(cost)
     }
 }
 

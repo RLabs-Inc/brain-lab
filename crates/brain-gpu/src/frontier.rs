@@ -6,7 +6,7 @@ use brain_core::{
     frontier::{Graph, Signal, Work, CAP, DELAYS},
     BrainError, Result,
 };
-use metal::{ComputePipelineState, MTLCommandBufferStatus, MTLSize};
+use metal::{CommandBufferRef, ComputePipelineState, MTLCommandBufferStatus, MTLSize};
 
 use std::rc::Rc;
 
@@ -16,27 +16,43 @@ pub struct Engine {
     pipeline: Rc<ComputePipelineState>,
 }
 
+enum Kernel {
+    Frozen,
+    Live,
+    SplitBits,
+}
+
 impl Engine {
     pub fn new() -> Result<Self> {
-        Self::build(false)
+        Self::build(Kernel::Frozen)
     }
 
-    fn build(live: bool) -> Result<Self> {
+    fn build(kernel: Kernel) -> Result<Self> {
         let mut gpu = GpuDevice::new_quiet()?;
         let src = format!(
             "#define DELAYS {DELAYS}u\n#define CAP {CAP}u\n{}",
             include_str!("../shaders/frontier.metal")
         );
-        let src = if live {
+        let src = if matches!(kernel, Kernel::Frozen) {
+            src
+        } else {
             format!(
                 "#define LIVE_ROWS 1\n{src}\n{}",
                 include_str!("../shaders/teach.metal")
             )
+        };
+        let src = if matches!(kernel, Kernel::SplitBits) {
+            format!("#define SPLIT_BITS 1\n{src}")
         } else {
             src
         };
         gpu.load_shaders(&src)?;
         let pipeline = gpu.get_pipeline("frontier")?;
+        if matches!(kernel, Kernel::SplitBits) && pipeline.thread_execution_width() != 32 {
+            return Err(BrainError::Gpu(
+                "Bit distribution requires 32 SIMD lanes".into(),
+            ));
+        }
         Ok(Self {
             gpu: Rc::new(gpu),
             pipeline: Rc::new(pipeline),
@@ -65,6 +81,25 @@ pub struct Resident {
 
 impl Resident {
     pub fn batch(&self, streams: usize, ticks: usize) -> Result<Batch<'_>> {
+        Ok(Batch {
+            resident: self,
+            buffers: self.buffers(streams, ticks)?,
+        })
+    }
+
+    fn buffers(&self, streams: usize, ticks: usize) -> Result<Buffers> {
+        self.check_size(streams, ticks)?;
+        let dev = &self.engine.gpu.device;
+        let len = streams * ticks;
+        Ok(Buffers {
+            ticks: ticks as u32,
+            input: GpuBuffer::new(dev, len),
+            output: GpuBuffer::new(dev, len),
+            stats: GpuBuffer::new(dev, streams),
+        })
+    }
+
+    fn check_size(&self, streams: usize, ticks: usize) -> Result<()> {
         let dev = &self.engine.gpu.device;
         let len = streams.saturating_mul(ticks);
         // Each directory, packet and edge can be visited at most once per
@@ -78,22 +113,16 @@ impl Resident {
                 "Invalid batch size or counter range".into(),
             ));
         }
-        Ok(Batch {
-            engine: &self.engine,
-            graph: &self.graph,
-            motor: self.motor.as_ref(),
-            ticks: ticks as u32,
-            input: GpuBuffer::new(dev, len),
-            output: GpuBuffer::new(dev, len),
-            stats: GpuBuffer::new(dev, streams),
-        })
+        Ok(())
     }
 }
 
 pub struct Batch<'a> {
-    engine: &'a Engine,
-    graph: &'a GpuBuffer<u32>,
-    motor: Option<&'a GpuBuffer<u32>>,
+    resident: &'a Resident,
+    buffers: Buffers,
+}
+
+struct Buffers {
     ticks: u32,
     input: GpuBuffer<Signal>,
     output: GpuBuffer<Signal>,
@@ -102,58 +131,74 @@ pub struct Batch<'a> {
 
 impl Batch<'_> {
     pub fn run(&mut self, inputs: &[Signal]) -> Result<(Vec<Signal>, Vec<Work>)> {
+        self.buffers.write(inputs)?;
+        objc::rc::autoreleasepool(|| {
+            let cmd = self.resident.engine.gpu.new_command_buffer();
+            self.buffers.encode(self.resident, &cmd);
+            submit(&cmd)?;
+            self.buffers.read()
+        })
+    }
+}
+
+fn submit(cmd: &CommandBufferRef) -> Result<()> {
+    cmd.commit();
+    cmd.wait_until_completed();
+    if cmd.status() != MTLCommandBufferStatus::Completed {
+        return Err(BrainError::Gpu(format!(
+            "Event dispatch failed: {:?}",
+            cmd.status()
+        )));
+    }
+    Ok(())
+}
+
+impl Buffers {
+    fn write(&mut self, inputs: &[Signal]) -> Result<()> {
         if inputs.len() != self.input.count {
-            return Err(BrainError::InvalidConfig(
-                "Input length differs from batch size".into(),
-            ));
+            return Err(BrainError::InvalidConfig("Wrong input length".into()));
         }
         self.input.write(inputs);
-        objc::rc::autoreleasepool(|| {
-            let cmd = self.engine.gpu.new_command_buffer();
-            let encoder = cmd.new_compute_command_encoder();
-            let pipeline = &self.engine.pipeline;
-            encoder.set_compute_pipeline_state(pipeline);
-            for (i, buf) in [
-                &self.graph.buffer,
-                &self.input.buffer,
-                &self.output.buffer,
-                &self.stats.buffer,
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                encoder.set_buffer(i as u64, Some(buf), 0);
+        Ok(())
+    }
+    fn encode(&self, resident: &Resident, cmd: &CommandBufferRef) {
+        let encoder = cmd.new_compute_command_encoder();
+        let pipeline = &resident.engine.pipeline;
+        encoder.set_compute_pipeline_state(pipeline);
+        for (i, buf) in [
+            &resident.graph.buffer,
+            &self.input.buffer,
+            &self.output.buffer,
+            &self.stats.buffer,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            encoder.set_buffer(i as u64, Some(buf), 0);
+        }
+        if let Some(motor) = &resident.motor {
+            encoder.set_buffer(5, Some(&motor.buffer), 0);
+        }
+        encoder.set_bytes(4, 4, (&self.ticks as *const u32).cast());
+        encoder.dispatch_thread_groups(
+            MTLSize::new(self.stats.count as u64, 1, 1),
+            MTLSize::new(pipeline.thread_execution_width(), 1, 1),
+        );
+        encoder.end_encoding();
+    }
+    fn read(&self) -> Result<(Vec<Signal>, Vec<Work>)> {
+        let mut work = Vec::with_capacity(self.stats.count);
+        for &[c, p, v, failed] in self.stats.as_slice() {
+            if failed != 0 {
+                return Err(BrainError::Gpu("Arrival queue full".into()));
             }
-            if let Some(motor) = self.motor {
-                encoder.set_buffer(5, Some(&motor.buffer), 0);
-            }
-            encoder.set_bytes(4, 4, (&self.ticks as *const u32).cast());
-            encoder.dispatch_thread_groups(
-                MTLSize::new(self.stats.count as u64, 1, 1),
-                MTLSize::new(pipeline.thread_execution_width(), 1, 1),
-            );
-            encoder.end_encoding();
-            cmd.commit();
-            cmd.wait_until_completed();
-            if cmd.status() != MTLCommandBufferStatus::Completed {
-                return Err(BrainError::Gpu(format!(
-                    "Event dispatch failed: {:?}",
-                    cmd.status()
-                )));
-            }
-            let mut work = Vec::with_capacity(self.stats.count);
-            for &[c, p, v, failed] in self.stats.as_slice() {
-                if failed != 0 {
-                    return Err(BrainError::Gpu("Arrival queue full".into()));
-                }
-                work.push(Work {
-                    candidates: c.into(),
-                    packets: p.into(),
-                    visits: v.into(),
-                });
-            }
-            Ok((self.output.read(), work))
-        })
+            work.push(Work {
+                candidates: c.into(),
+                packets: p.into(),
+                visits: v.into(),
+            });
+        }
+        Ok((self.output.read(), work))
     }
 }
 

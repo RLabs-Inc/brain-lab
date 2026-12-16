@@ -87,6 +87,12 @@ enum Command {
         #[arg(long, conflicts_with = "seeds")]
         bench: bool,
     },
+    #[cfg(all(target_os = "macos", feature = "metal"))]
+    /// Profile Metal scheduling for 1, 16 and 240 queries after each lesson
+    Dispatch {
+        #[arg(long)]
+        json: bool,
+    },
     /// Practice a shifted sentence form on old names and test new ones
     Practice(Trials),
     /// Change sentence length and measure transfer between learned forms
@@ -337,6 +343,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 trials.json,
                 bench,
             )
+        }
+        #[cfg(all(target_os = "macos", feature = "metal"))]
+        Some(Command::Dispatch { json }) => {
+            return eval::continuation::propagation::frontier::dispatch::run(args.seed, json)
         }
         Some(Command::LiveCheck { trials, bench }) => {
             return eval::continuation::propagation::frontier::live::run(
