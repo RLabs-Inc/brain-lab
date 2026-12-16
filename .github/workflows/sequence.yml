@@ -6,6 +6,7 @@ on:
       - .github/workflows/sequence.yml
       - scripts/check-sequence.py
       - crates/brain-core/src/circuit.rs
+      - crates/brain-core/src/frontier.rs
       - crates/brain-core/src/sequence.rs
       - crates/brain-core/src/sequence/**
       - crates/brain-lab/src/circuit_eval.rs
@@ -18,6 +19,7 @@ on:
       - docs/results/propagation.jsonl
       - docs/results/quiet.jsonl
       - docs/results/ordering.jsonl
+      - docs/results/frontier.jsonl
       - docs/results/structure.jsonl
       - docs/results/pulse-scale.jsonl
       - Cargo.lock
@@ -26,6 +28,7 @@ on:
       - .github/workflows/sequence.yml
       - scripts/check-sequence.py
       - crates/brain-core/src/circuit.rs
+      - crates/brain-core/src/frontier.rs
       - crates/brain-core/src/sequence.rs
       - crates/brain-core/src/sequence/**
       - crates/brain-lab/src/circuit_eval.rs
@@ -38,6 +41,7 @@ on:
       - docs/results/propagation.jsonl
       - docs/results/quiet.jsonl
       - docs/results/ordering.jsonl
+      - docs/results/frontier.jsonl
       - docs/results/structure.jsonl
       - docs/results/pulse-scale.jsonl
       - Cargo.lock
@@ -60,6 +64,8 @@ jobs:
           persist-credentials: false
       - name: Check recruitment, turn isolation and rollback
         run: "cargo test --locked -p brain-core sequence::"
+      - name: Check packet timing, simultaneous events and capacity
+        run: "cargo test --locked -p brain-core frontier::"
       - name: Measure predictions before each observed word
         run: cargo test --locked -p brain-lab --no-default-features --example sequence -- --nocapture
       - name: Replay published experiments and compare per-seed predictions
