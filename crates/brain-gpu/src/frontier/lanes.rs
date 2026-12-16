@@ -26,6 +26,10 @@ fn invalid(s: &str) -> BrainError {
 }
 
 impl Image {
+    /// Read-only packing used to give both native Metal APIs the same graph.
+    pub fn words(&self) -> &[u32] {
+        &self.0
+    }
     pub fn bytes(&self) -> usize {
         std::mem::size_of_val(self.0.as_slice())
     }

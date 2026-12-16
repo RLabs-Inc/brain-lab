@@ -340,3 +340,31 @@ pub(crate) fn run(seed: u64, json: bool) -> Result<()> {
     }
     graph.measure(seed, "mixed", &mixed, mixed.len(), json)
 }
+
+/// Only for the native API comparison. Generate a fresh public synthetic
+/// world. No user inputs, private model or persisted checkpoint are read.
+pub(crate) fn fixture_for_submission(seed: u64) -> Result<()> {
+    use std::io::{self, IsTerminal};
+    if io::stdout().is_terminal() {
+        return Err("Use scripts/check-metal4.sh to consume the fixture".into());
+    }
+    let w = ordering::two_cues(seed);
+    let (n, activity) = fit(&w, 0, Teaching::Original);
+    let query = Stimuli::new(&w, Probe::Ordinary);
+    let oracle = query.reference(&n, w.probes.len());
+    let cells = n.projections();
+    let image = Image::compile(&cells)?;
+    let graph = Graph::compile(&cells, &activity)?;
+    let result = cpu(&graph, &query.signals, query.ticks)?;
+    equal("CPU", &result.trace, &oracle, query.ticks)?;
+    let counts: Vec<_> = ledger(&cells, &query.signals, &oracle, query.ticks, &result.work)?
+        .into_iter()
+        .flat_map(|row| [row.checks, row.packets, row.visits[0], 0])
+        .collect();
+    serde_json::to_writer(
+        io::stdout().lock(),
+        &json!({"seed":seed,"graph":image.words(),"ticks":query.ticks,
+        "input":query.signals.as_flattened(),"oracle":oracle.as_flattened(),"counts":counts}),
+    )?;
+    Ok(())
+}
