@@ -7,6 +7,7 @@ on:
       - scripts/check-sequence.py
       - crates/brain-core/src/circuit.rs
       - crates/brain-core/src/frontier.rs
+      - crates/brain-core/src/frontier/**
       - crates/brain-core/src/sequence.rs
       - crates/brain-core/src/sequence/**
       - crates/brain-lab/src/circuit_eval.rs
@@ -20,6 +21,7 @@ on:
       - docs/results/quiet.jsonl
       - docs/results/ordering.jsonl
       - docs/results/frontier.jsonl
+      - docs/results/live.jsonl
       - docs/results/structure.jsonl
       - docs/results/pulse-scale.jsonl
       - Cargo.lock
@@ -29,6 +31,7 @@ on:
       - scripts/check-sequence.py
       - crates/brain-core/src/circuit.rs
       - crates/brain-core/src/frontier.rs
+      - crates/brain-core/src/frontier/**
       - crates/brain-core/src/sequence.rs
       - crates/brain-core/src/sequence/**
       - crates/brain-lab/src/circuit_eval.rs
@@ -42,6 +45,7 @@ on:
       - docs/results/quiet.jsonl
       - docs/results/ordering.jsonl
       - docs/results/frontier.jsonl
+      - docs/results/live.jsonl
       - docs/results/structure.jsonl
       - docs/results/pulse-scale.jsonl
       - Cargo.lock

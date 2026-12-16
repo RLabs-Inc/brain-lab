@@ -40,6 +40,7 @@ def replay_propagation():
     check("quiet", "quiet", 106001, 16)
     check("ordering", "ordering", 107001, 16)
     check("frontier", "frontier", 108001, 4)
+    check("live", "live-check", 109001, 4)
 
 
 def replay_relay():

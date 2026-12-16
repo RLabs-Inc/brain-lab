@@ -21,3 +21,39 @@ World 42 reached 240/240 correct held replies in each direction, then 0/240, the
 One early unit test expected a different set of motor channels to win after two opposing lessons. That expectation was wrong. After a quiet observation and two lessons for B, B's channels have +1 and the disjoint channels for C have −3. One observation of C silences B. C first becomes positive after **four** such observations. Check the intervening silence as well as the final recovery. Keep the rule unchanged.
 
 For timings rotate the order of five backends after each lesson. Use the same three passes with teacher 0 first. Include encoding of timed spikes from event codes, all teaching, graph work, any dispatch and wait, answer buffer allocation, transfer and trace construction. Exclude vocabulary, lesson generation, scoring and diagnostic readbacks. Verify the results outside the clock. Report setup separately, then the upper middle, nearest-rank 95th percentile and mean of all 288 cycles per phase, including the first. Across launches summarize by median and range. Track shared buffer capacity, bytes the host writes during teaching and lessons that relocate existing data.
+
+## Reserved results
+
+In [four worlds](results/live.jsonl) the original CPU circuit, a rebuilt CPU graph, the incremental CPU model and incremental Metal matched on **5,201,280 motor ticks**. The portable build reproduced the per-world reports byte for byte. Each of the 24 runs has three phases. Per phase we compare 288 × 5 prompts plus 240 held-out prompts, each for seven input ticks and 36 free ticks. Before every feedback event we predict on the next prompt. After teaching we check the same input, a rotating withheld prompt and two unfamiliar inputs. Each phase ends with the full held set. Checks include every channel at every tick, even when the response is wrong. The per-run SHA-256 digests cover the output as little-endian words in evaluation order.
+
+With the intended lessons, across four worlds and both initial teachers, the results were
+
+| Lesson pass | Before feedback /2,304 | Immediately after /2,304 | Held out /1,920 | Whole symbols before | Whole symbols after | Whole symbols held |
+|---|---:|---:|---:|---:|---:|---:|
+| Initial order | 351 | 935 | 1,920 | 1,624 | 2,102 | 1,920 |
+| Reverse both orders | 5 | 74 | 0 | 14 | 184 | 0 |
+| Repeat reversal | 389 | 977 | 1,920 | 1,812 | 2,206 | 1,920 |
+
+On the second pass **all 1,920 openers were still correct**. Both name slots were silent on every probe. No complete stale reply survived. All 1,920 were correct under the new teacher after the third pass. Lost and gained refer to success under the current teacher, whose target changed. This does not measure retention of unrelated facts. The same held prompts recur without feedback. They share a small vocabulary, task and lessons. The counting table knows when to stop and receives the same output cadence from the evaluator. It made far more correct predictions before feedback.
+
+Shuffling the replies or disabling learning gave zero correct held replies in every phase. For shuffled teaching, forecasts are compared to the actual incoming feedback and post-lesson checks use the intended unshuffled convention. The circuit stayed quiet on every entirely unfamiliar prompt. With only the first name unfamiliar, it fired on 2,302, 2,304 and 2,304 of 2,304 checks. These count any firing, including early or fragmentary responses. The model cannot reliably recognize missing information.
+
+### What locality costs
+
+The eight normally taught circuits each reached 2,438 rows plus **12,142 host keys** that had only ever observed silence. A changed lesson in passes two and three touched 126 rows on average, 5.2% of the row bank. All 4,608 of those lessons left the topology unchanged. The live graph still visited 20,421,719 outgoing contacts across all three phases against 13,382,409 for rebuilding after each line. The live graph retains inactive detector slots for potential reuse. It also scheduled 1,269,179 packets versus 1,161,759. This is a cost of the representation even when predictions agree.
+
+On world 109001 with teacher 0 first, 135/288 first-pass updates required neither a topology edit nor a relocation of existing data. Twelve updates moved existing data. The host wrote 3,608,312 bytes to shared teaching buffers including 2,093,976 relocated bytes. The second and third passes each wrote 1,451,520 bytes of commands and relocated zero bytes. Combined capacity for topology, motor, signed weights and teaching commands was 2,367,488 bytes. These figures exclude host data structures, query buffers, temporary old buffers during growth, device writes and allocator overhead. They measure explicit copies and capacities. They do not measure memory bus traffic.
+
+### Teach a line and ask once
+
+On one Apple M1 Max, Cargo development profile with optimization level 2. Median of three launch medians in microseconds, with median launch p95 in parentheses. Each phase contains all 288 consecutive cycles. [Ranges, means, setup and counts](results/live-cost.csv) use nanoseconds and bytes. Session creation runs in fixed order and later backends may benefit from a warm driver.
+
+| Backend | Acquire | Reverse | Repeat |
+|---|---:|---:|---:|
+| Original CPU | 194 (243) | 194 (219) | 197 (230) |
+| Rebuilt CPU | 549 (651) | 577 (651) | 582 (675) |
+| Live CPU | **122 (145)** | **121 (135)** | **121 (138)** |
+| Rebuilt Metal | 1,047 (1,561) | 1,058 (1,332) | 1,055 (1,373) |
+| Live Metal | 780 (1,604) | 761 (1,239) | 770 (1,280) |
+
+The live CPU won all three phases. Live Metal improved the median over rebuilding but had a worse initial p95. These are single, synchronous, interactive cycles. They exclude time to type a query and include one CPU wait after teaching and another after submitting the query on live Metal. The rebuilt Metal path trains on CPU. No energy measurement or general language task is involved.
