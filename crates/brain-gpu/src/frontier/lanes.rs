@@ -16,6 +16,30 @@ pub enum Traversal {
     Sparse,
     Full,
     Adaptive,
+    /// Evaluate one edge per source in parallel.
+    Striped,
+    /// Pack all active lists of a round into consecutive lane groups.
+    Packed,
+}
+
+impl Traversal {
+    pub const ALL: [Self; 5] = [
+        Self::Sparse,
+        Self::Full,
+        Self::Adaptive,
+        Self::Striped,
+        Self::Packed,
+    ];
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Sparse => "sparse",
+            Self::Full => "full",
+            Self::Adaptive => "adaptive",
+            Self::Striped => "striped",
+            Self::Packed => "packed",
+        }
+    }
 }
 
 pub struct Lanes(Engine);
@@ -98,9 +122,8 @@ impl Lanes {
     pub fn new(traversal: Traversal) -> Result<Self> {
         let mut gpu = GpuDevice::new_quiet()?;
         let src = format!(
-            "#define ADAPTIVE {}\n#define SPARSE {}\n#define DELAYS {DELAYS}u\n#define CAP {CAP}u\n{}",
-            u8::from(matches!(traversal, Traversal::Adaptive)),
-            u8::from(matches!(traversal, Traversal::Sparse)),
+            "#define {} 1\n#define DELAYS {DELAYS}u\n#define CAP {CAP}u\n{}",
+            traversal.name().to_ascii_uppercase(),
             include_str!("../../shaders/lanes.metal")
         );
         gpu.load_shaders(&src)?;
@@ -162,7 +185,7 @@ mod tests {
         assert_eq!(y[1][0], 6);
         assert_eq!(y[3], mask(3));
         assert_eq!(y[27], mask(4));
-        for method in [Traversal::Sparse, Traversal::Full, Traversal::Adaptive] {
+        for method in Traversal::ALL {
             let device = Lanes::new(method).unwrap();
             let g = device.upload(&Image::compile(&cells).unwrap()).unwrap();
             let (actual, counts) = g.batch(1, x.len()).unwrap().run(&x).unwrap();
@@ -170,7 +193,9 @@ mod tests {
             assert_eq!(counts[0].packets, work.packets);
             match method {
                 Traversal::Full => assert_eq!(counts[0].visits, cells.len() as u64 * 68),
-                Traversal::Sparse => assert_eq!(counts[0].visits, work.visits),
+                Traversal::Sparse | Traversal::Striped | Traversal::Packed => {
+                    assert_eq!(counts[0].visits, work.visits)
+                }
                 Traversal::Adaptive => assert!(
                     counts[0].visits > work.visits && counts[0].visits < cells.len() as u64 * 68
                 ),
@@ -184,6 +209,49 @@ mod tests {
     }
 
     #[test]
+    fn simultaneous_delays_and_uneven_lists_preserve_every_winner() {
+        // Place a distinct motor bit on every edge. A missed winner
+        // cannot hide behind a different projection with the same bit.
+        let mut cells: Vec<_> = (0..32).map(|i| row(i, 1, None, 32 + i)).collect();
+        for (source, delay, extra) in [(31, 1, 32), (7, 1, 30), (0, 1, 31), (31, 2, 5), (0, 2, 1)] {
+            for _ in 0..extra {
+                cells.push(row(source, delay, None, 32 + cells.len() as u32));
+            }
+        }
+        let cpu = Graph::compile(&cells, &[0; 192]).unwrap();
+        let image = Image::compile(&cells).unwrap();
+        let mut input = Vec::new();
+        let mut reference = Vec::new();
+        let mut totals = Vec::new();
+        // Different active subsets of lanes 0, 7, 15 and 31 on each
+        // preceding tick include empty lanes before, after and between lists.
+        let subset = |bits: u32| {
+            let mut x = SILENT;
+            for (i, id) in [0, 7, 15, 31].into_iter().enumerate() {
+                if bits & (1 << i) != 0 {
+                    x[0] |= 1 << id;
+                }
+            }
+            x
+        };
+        for bits in 0..256 {
+            let x = [subset(bits), subset(bits >> 4), SILENT, SILENT];
+            let mut y = [SILENT; 4];
+            totals.push(cpu.run(&x, &mut y).unwrap());
+            input.extend(x);
+            reference.extend(y);
+        }
+        for method in [Traversal::Striped, Traversal::Packed] {
+            let device = Lanes::new(method).unwrap().upload(&image).unwrap();
+            let (trace, counts) = device.batch(256, 4).unwrap().run(&input).unwrap();
+            assert_eq!(trace, reference);
+            for (gpu, cpu) in counts.iter().zip(&totals) {
+                assert_eq!((gpu.packets, gpu.visits), (cpu.packets, cpu.visits));
+            }
+        }
+    }
+
+    #[test]
     fn reject_oversized_graphs_and_overflow_beyond_query_end() {
         let mut cells: Vec<_> = (0..32)
             .flat_map(|i| [row(i, 1, None, i), row(i, 2, None, i)])
@@ -193,7 +261,7 @@ mod tests {
         let graph = Graph::compile(&cells, &[0; 192]).unwrap();
         assert_eq!(graph.run(&x, &mut [SILENT; 3]), Err("Arrival queue full"));
         let image = Image::compile(&cells).unwrap();
-        for method in [Traversal::Sparse, Traversal::Full, Traversal::Adaptive] {
+        for method in Traversal::ALL {
             let g = Lanes::new(method).unwrap().upload(&image).unwrap();
             assert!(g.batch(1, 2).unwrap().run(&x[..2]).is_ok());
             assert!(

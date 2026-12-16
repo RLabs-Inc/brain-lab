@@ -8,13 +8,48 @@ inline bool arrived(uint history, uint tap) {
     return ((record >> (tap >> 5)) & 1u) != 0;
 }
 
+// Even a padding lane must participate in the history shuffles. Its
+// address is valid but it contributes neither a vote nor an edge visit.
+inline void evaluate(device const uint *pairs, device const uint *motor,
+                     uint history, uint i, bool valid, bool scan,
+                     thread uint &visits, thread uint &best, thread uint *output) {
+    uint pair = pairs[i];
+    bool partner = arrived(history, pair>>16);
+    if (scan) partner &= arrived(history, pair&65535u);
+    visits += uint(valid);
+    if (valid && partner) {
+        device const uint *p = motor + 7*i;
+        uint weight = p[0];
+        if (weight>=best) {
+            for (uint b=0; b<6; ++b)
+                output[b]=(weight>best ? 0u : output[b]) | p[b+1];
+            best=weight;
+        }
+    }
+}
+
+#if PACKED
+// Search the monotone sequence of exclusive ends for the first end > rank.
+// Empty lists have a repeated end and are skipped. Every lane queries
+// a real rank, including the padding lanes in a partial final block.
+inline uint packed_index(uint rank, uint end, uint first, uint begin) {
+    uint owner = 0;
+    for (uint step=16; step; step>>=1) {
+        uint probe = owner+step;
+        if (simd_shuffle(end, ushort(probe-1)) <= rank) owner=probe;
+    }
+    // Unsigned modular offset. The resulting graph index is in bounds.
+    return rank + simd_shuffle(first-begin, ushort(owner));
+}
+#endif
+
 kernel void lanes(device const uint *g [[buffer(0)]],
                   device const uint *inputs [[buffer(1)]],
                   device uint *trace [[buffer(2)]],
                   device uint4 *stats [[buffer(3)]],
                   constant uint &ticks [[buffer(4)]],
                   uint stream [[threadgroup_position_in_grid]],
-                  uint lane [[thread_index_in_threadgroup]]) {
+                  uint lane [[thread_index_in_simdgroup]]) {
     device const uint *ranges = g + 8*32;
     uint edges = ranges[2*32*DELAYS];
     device const uint *pairs = ranges + 2*32*DELAYS + 1;
@@ -36,12 +71,45 @@ kernel void lanes(device const uint *g [[buffer(0)]],
         }
         if (!clamp) {
             uint pending = occupied & history;
+#if STRIPED || PACKED
+            // Consume one delay per source per round. A source with no
+            // remaining delays contributes a zero length, even if it has
+            // connections at delay one.
+            while (simd_any(pending!=0u)) {
+                uint delay = pending ? ctz(pending) : 0u;
+                uint key = 2*(delay*32+lane);
+                uint first = ranges[key];
+                uint count = pending ? ranges[key+1] : 0u;
+                pending &= pending-1;
+#if STRIPED
+                uint longest = simd_max(count);
+                for (uint j=0; j<longest; ++j) {
+                    bool valid = j<count;
+                    uint i = valid ? first+j : 0u;
+                    evaluate(pairs, motor, history, i, valid, false, visits, best, output);
+                }
+#else
+                uint begin = simd_prefix_exclusive_sum(count);
+                uint end = begin + count;
+                uint total = simd_shuffle(end, 31u);
+                for (uint j=0; j<total; j+=32) {
+                    uint rank = min(j+lane, total-1);
+                    uint i = packed_index(rank, end, first, begin);
+                    evaluate(pairs, motor, history, i, j+lane<total, false, visits, best, output);
+                }
+#endif
+            }
+#else
 #if ADAPTIVE
             // At least one block to enumerate and one to examine each
             // due list. This cost estimate changes work, never votes.
             bool scan = 2*simd_sum(popcount(pending)) >= (edges+31)/32;
+#elif SPARSE
+            const bool scan = false;
+#elif FULL
+            const bool scan = true;
 #else
-            const bool scan = !SPARSE;
+#error Missing traversal
 #endif
             bool once = scan;
             while (once || (!scan && simd_any(pending!=0u))) {
@@ -58,21 +126,10 @@ kernel void lanes(device const uint *g [[buffer(0)]],
                 for (uint j=0; j<count; j+=32) {
                     bool valid = j+lane < count;
                     uint i=start + min(j+lane,count-1);
-                    uint pair = pairs[i];
-                    bool partner = arrived(history, pair>>16);
-                    if (scan) partner &= arrived(history, pair&65535u);
-                    visits += uint(valid);
-                    if (valid && partner) {
-                        device const uint *p = motor + 7*i;
-                        uint weight = p[0];
-                        if (weight>=best) {
-                            for (uint b=0; b<6; ++b)
-                                output[b]=(weight>best ? 0u : output[b]) | p[b+1];
-                            best=weight;
-                        }
-                    }
+                    evaluate(pairs, motor, history, i, valid, scan, visits, best, output);
                 }
             }
+#endif
             uint top = simd_max(best);
             for (uint b=0; b<6; ++b)
                 output[b]=simd_or(best==top ? output[b] : 0u);
