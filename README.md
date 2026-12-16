@@ -102,7 +102,18 @@ target/release/examples/sequence live-check --seed 109001
 target/release/examples/sequence dispatch --seed 110001
 ```
 
-For CPU only, build with `--no-default-features`, use `--backend live` and skip `dispatch`. On a Mac, [check the device](scripts/check-metal.sh) or read the [GPU timing and overload study](docs/dispatch.md). On our M1 Max the CPU finished one teach-and-query cycle faster. With 240 independent queries after a lesson the best Metal schedule finished the batch first. Both comparisons use the same synthetic circuit.
+For CPU only, build with `--no-default-features`, use `--backend live` and skip `dispatch`. On a Mac, [check the device](scripts/check-metal.sh) or read the [GPU timing and overload study](docs/dispatch.md). On our M1 Max the CPU finished one teach-and-query cycle faster. With 240 independent queries after a lesson, the best Metal schedule beat one CPU thread. Both comparisons use the same synthetic circuit.
+
+### Where the GPU spends its time
+
+A [hardware study on the M1 Max](docs/metal-hardware.md) measured the teaching and inference passes separately. One GPU update took 9 µs and generating the next reply took 208 µs. On a separate frozen circuit, keeping recent spike history in 32 parallel lanes reduced the GPU response time from 509 to 346 µs. A CPU thread took 3 µs. Eight CPU workers also beat the best GPU batch time. The new representation currently fits 32 distinct source patterns.
+
+```sh
+target/release/examples/sequence dispatch --stages --seed 111001
+target/release/examples/sequence hardware --seed 111001
+```
+
+These commands require Metal. On Apple silicon with the macOS 26 SDK and runtime, [compare the original and Metal 4 command APIs](scripts/check-metal4.sh) using the same shader, buffers and learned connections.
 
 ### Try to fool it
 

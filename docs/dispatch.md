@@ -2,6 +2,8 @@
 
 **The fastest GPU schedule took 523 µs for one update and one reply. The CPU finished both in 114 µs.** With 240 independent prompts after the same update, Metal finished the batch in 695 µs against 1,008 µs on one CPU thread. We have an execution strategy for concurrent work and a reason to keep studying single replies.
 
+The [hardware follow-up](metal-hardware.md) isolates the two GPU passes. It also compares eight persistent CPU workers on a separate frozen query workload and checks both the original and Metal 4 command APIs.
+
 ## Run the hardware checks
 
 On a Mac with Metal, from the repository root on `research/sequence-memory`, run

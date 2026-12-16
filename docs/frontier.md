@@ -4,6 +4,8 @@
 
 For a single warm query, the new CPU engine took **1.83 µs** against **9.12 µs** for the reference and **344 µs** for Metal. At 240 independent queries per submission the new CPU and GPU times were close. These are short synthetic prompts with fixed word boundaries. This study tests execution of a learned circuit. It cannot establish conversational ability, energy savings or a cost advantage over an LLM.
 
+The [hardware follow-up](metal-hardware.md) compares the packet engine to 32-lane spike histories, dense traversal and a multicore CPU. On Metal the current `frontier` command verifies all three lane schedules in addition to the original backends. The graph expansion benchmark still uses the original packet layouts.
+
 ## Try the same lesson on three engines
 
 Use the `research/sequence-memory` branch. On a Mac with Metal, in the root of the repository, run
