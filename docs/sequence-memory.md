@@ -6,7 +6,7 @@ Related experiments ask [how many cells help](sequence-scaling.md), [what growth
 
 A separate [next-event circuit](continuation.md) generates multi-word continuations. See [when a single lesson transfers](continuation-support.md) for the limits of this behavior. The [relay experiment](relay.md) tests using a newly learned word in a different role.
 
-Run `python3 scripts/check-sequence.py` from the repository root to reproduce thirteen published CPU experiments. The script uses Cargo and the Python standard library. It compares each seed and all scores, excluding timings and allocated bytes.
+Run `python3 scripts/check-sequence.py` from the repository root to reproduce sixteen published CPU experiments. The script uses Cargo and the Python standard library. It compares each seed and all scores, excluding timings and allocated bytes.
 
 ## Try it
 

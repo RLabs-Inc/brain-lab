@@ -69,6 +69,18 @@ target/debug/brain-lab chat --spiking --memory spikes.brain
 
 A checkpoint remembers its backend and seed. Use separate files to compare the two modes. The [grammar guide](docs/chat-grammar.md) covers questions, pronouns, corrections, categories and missing information.
 
+### Watch a reply form one burst at a time
+
+In the [autonomous CPU experiment](docs/return-path.md), a short lesson teaches two word orders. After the prompt, the host waits 36 ticks and displays every burst. Try disconnecting the returning spikes. The first word still fires, and the names disappear.
+
+```sh
+git switch research/sequence-memory
+cargo run --quiet --locked --no-default-features -p brain-lab --example sequence -- wave --quiet < examples/wave.txt
+target/debug/examples/sequence wave --quiet --path no-return < examples/wave.txt
+```
+
+The task is synthetic. A [simpler first test](docs/propagation.md) worked through delayed signals from the prompt alone. The two-cue version needs feedback in this circuit, and a whole-symbol model matches its final accuracy. A pause can still break every reply. This experiment runs separately from chat.
+
 ### Try to fool it
 
 The [chat audit](docs/chat-audit.md) teaches two different worlds with the same vocabulary. Watch the answers change, then see what happens when the experiment removes just the weights. On Metal it also hides the middle-layer signal.
