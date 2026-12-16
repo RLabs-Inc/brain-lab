@@ -81,6 +81,17 @@ target/debug/examples/sequence wave --quiet --path no-return < examples/wave.txt
 
 The task is synthetic. A [simpler first test](docs/propagation.md) worked through delayed signals from the prompt alone. The two-cue version needs feedback in this circuit, and a whole-symbol model matches its final accuracy. A pause can still break every reply. This experiment runs separately from chat.
 
+### Let spikes schedule the next computation
+
+The [new execution experiment](docs/frontier.md) runs the entire prompt and continuation on CPU or in a single Metal dispatch. The same teacher trains both on CPU. Try the two commands on a Mac with Metal.
+
+```sh
+cargo run --quiet --locked -p brain-lab --example sequence -- wave --quiet --backend metal < examples/wave.txt
+target/debug/examples/sequence frontier --seed 108001 --bench
+```
+
+For Linux or CPU-only use `--no-default-features` and `--backend packet`. On our M1 Max, a single warm query was faster on CPU. A 240-query batch took about the same time on both engines. The study also measures the cost of extra idle connections and of rebuilding a graph after teaching.
+
 ### Try to fool it
 
 The [chat audit](docs/chat-audit.md) teaches two different worlds with the same vocabulary. Watch the answers change, then see what happens when the experiment removes just the weights. On Metal it also hides the middle-layer signal.

@@ -112,6 +112,8 @@ Both quiet-trained circuits scored **0/7,680** on each of three changes, a one-t
 
 The original quiet-trained circuit fired on all 7,680 unfamiliar-name probes and zero unfamiliar-cue probes. The two-cue circuit fired on every unfamiliar name and every unfamiliar cue. Both stayed quiet on fully unfamiliar input. In the demo, the missing name leaves a hole between “here” and “meets”. Reliable silence and timing robustness failed. The next useful challenge is to vary the pace without telling the circuit where words should fall and measure losses on the original pace as well.
 
+The [execution study](frontier.md) compiles the same learned connections into two new backends and checks every motor tick against this circuit.
+
 ## Determinism and reproduction
 
 The CPU circuit draws no random numbers when answering. Its state, the timed inputs and path settings determine the output, including the union of tied projections. A frozen query starts with clear queues. Teaching changes the state. The benchmark seed changes the codes and order of lessons. The console seed changes only the encoding for a given text file. Across the two-cue worlds the intact model made 68–98 exact forecasts out of 576 per world before feedback, then 480/480 on each world's unseen set. This range combines code and presentation changes. It does not isolate their contributions.

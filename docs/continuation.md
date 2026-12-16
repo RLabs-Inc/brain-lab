@@ -129,4 +129,4 @@ cargo test --locked -p brain-core sequence::delay
 cargo test --locked --no-default-features -p brain-lab --example sequence
 ```
 
-The [support and exposure study](continuation-support.md) uses separate worlds for the follow-up. Run `python3 scripts/check-sequence.py` to compare all sixteen CPU reports to their recorded results.
+The [support and exposure study](continuation-support.md) uses separate worlds for the follow-up. Run `python3 scripts/check-sequence.py` to compare all seventeen CPU reports to their recorded results.
