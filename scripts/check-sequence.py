@@ -35,6 +35,12 @@ def check(report, command, start, seeds, widths=None):
     print(f"{report} reproduced across {seeds} seeds", flush=True)
 
 
+def replay_propagation():
+    check("propagation", "propagation", 105001, 16)
+    check("quiet", "quiet", 106001, 16)
+    check("ordering", "ordering", 107001, 16)
+
+
 def replay_relay():
     check("relay", "relay-eval", 101001, 16)
     check("relay-credit", "credit", 102001, 16)
@@ -55,8 +61,10 @@ def replay_sequence():
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--group", choices=("all", "sequence", "relay"), default="all")
+    parser.add_argument("--group", choices=("all", "sequence", "relay", "propagation"), default="all")
     group = parser.parse_args().group
+    if group in ("all", "propagation"):
+        replay_propagation()
     if group in ("all", "relay"):
         replay_relay()
     if group in ("all", "sequence"):

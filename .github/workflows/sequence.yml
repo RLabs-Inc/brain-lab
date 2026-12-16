@@ -14,6 +14,10 @@ on:
       - docs/results/continuation*.jsonl
       - docs/results/relay*.jsonl
       - examples/relay*.txt
+      - examples/wave.txt
+      - docs/results/propagation.jsonl
+      - docs/results/quiet.jsonl
+      - docs/results/ordering.jsonl
       - docs/results/structure.jsonl
       - docs/results/pulse-scale.jsonl
       - Cargo.lock
@@ -30,6 +34,10 @@ on:
       - docs/results/continuation*.jsonl
       - docs/results/relay*.jsonl
       - examples/relay*.txt
+      - examples/wave.txt
+      - docs/results/propagation.jsonl
+      - docs/results/quiet.jsonl
+      - docs/results/ordering.jsonl
       - docs/results/structure.jsonl
       - docs/results/pulse-scale.jsonl
       - Cargo.lock
@@ -45,7 +53,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: [sequence, relay]
+        group: [sequence, relay, propagation]
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
