@@ -244,7 +244,8 @@ impl Setup {
             .iter()
             .map(|d| d.resident.batch(streams, ticks))
             .collect::<std::result::Result<Vec<_>, _>>()?;
-        let methods = worker_index + usize::from(streams == 240);
+        let parallel = streams >= 8 && streams.is_multiple_of(8);
+        let methods = worker_index + usize::from(parallel);
         let mut wall = vec![[0u128; 31]; methods];
         let mut gpu = vec![[0u128; 31]; methods];
         let mut scores = vec![Work::default(); methods];
@@ -256,7 +257,7 @@ impl Setup {
 
         std::thread::scope(|scope| -> Result<()> {
             let mut workers = vec![];
-            if streams == 240 {
+            if parallel {
                 for slice in x.chunks_exact(x.len() / 8) {
                     let (start, requests) = std::sync::mpsc::sync_channel::<()>(1);
                     let (done, results) = std::sync::mpsc::sync_channel(1);
@@ -371,7 +372,7 @@ fn fixture() -> Vec<Cell> {
 
 // One fixed coincidence graph, indexed by either end of each active
 // pair. The first 512 rows also fix mask numbering across layouts.
-fn recurrent() -> Vec<Cell> {
+fn recurrent(advance: u32) -> Vec<Cell> {
     let tap = |i: u32, delay| Input {
         signal: [1 << i, 0, 0, 0, 0, 0],
         delay,
@@ -398,7 +399,15 @@ fn recurrent() -> Vec<Cell> {
                 partner: Some(tap(right, 1)),
                 strength: 1,
                 // Each of the 18 bits is needed again at the next tick.
-                output: tap(if right == 16 { left } else { 16 + left % 2 }, 1).signal,
+                output: tap(
+                    if right == 16 {
+                        (left + advance) % 16
+                    } else {
+                        16 + left % 2
+                    },
+                    1,
+                )
+                .signal,
             });
         }
     }
@@ -409,7 +418,7 @@ fn feedback(backend: &Backend, seed: u64, json: bool) -> Result<()> {
     const TICKS: usize = 513;
     let mut x = [SILENT; TICKS];
     x[0][0] = (1 << 18) - 1;
-    let mut cells = recurrent();
+    let mut cells = recurrent(0);
     let mut wanted = [x[0]; TICKS];
     wanted[0] = SILENT;
     for (case, lists) in [("loop16", 16), ("loop2", 2)] {
@@ -437,12 +446,11 @@ fn feedback(backend: &Backend, seed: u64, json: bool) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn run(seed: u64, json: bool, grouped: bool) -> Result<()> {
-    let backend = Backend::new()?;
+fn learned(backend: &Backend, seed: u64, grouped: bool) -> Result<(Setup, Stimuli)> {
     let w = ordering::two_cues(seed);
     let (n, activity) = fit(&w, 0, Teaching::Original);
     let query = Stimuli::new(&w, Probe::Ordinary);
-    let network = Setup::new(&backend, &n.projections(), &activity, grouped)?;
+    let network = Setup::new(backend, &n.projections(), &activity, grouped)?;
     let actual = cpu(&network.graph, &query.signals, query.ticks)?;
     equal(
         "CPU",
@@ -450,7 +458,60 @@ pub(crate) fn run(seed: u64, json: bool, grouped: bool) -> Result<()> {
         &query.reference(&n, w.probes.len()),
         query.ticks,
     )?;
-    for streams in [1, w.probes.len()] {
+    Ok((network, query))
+}
+
+pub(crate) fn concurrency(seed: u64, json: bool) -> Result<()> {
+    use rand::{rngs::StdRng, seq::SliceRandom, Rng, SeedableRng};
+    const TICKS: usize = 513;
+    const STREAMS: usize = 240;
+    let backend = Backend::new()?;
+    let (network, query) = learned(&backend, seed, true)?;
+    let ring = Setup::new(&backend, &recurrent(1), &[0; CHANNELS], true)?;
+
+    // A strict minimum among all rotations excludes both phase copies
+    // and short cycles. Shuffle before choosing prefixes for the sweep.
+    let mut rng = StdRng::seed_from_u64(seed);
+    let mut orbits: Vec<_> = (1..=u16::MAX)
+        .filter(|&m| m.count_ones() == 10 && (1..16).all(|k| m.rotate_left(k) > m))
+        .collect();
+    orbits.shuffle(&mut rng);
+    let mut x = vec![SILENT; STREAMS * TICKS];
+    let mut expected = vec![SILENT; x.len()];
+    for (i, orbit) in orbits[..STREAMS].iter().enumerate() {
+        let initial = orbit.rotate_left(rng.gen_range(0..16));
+        let state = |t: usize| u32::from(initial.rotate_left(t as u32)) | (3 << 16);
+        x[i * TICKS][0] = state(0);
+        for t in 1..TICKS {
+            expected[i * TICKS + t][0] = state(t);
+        }
+    }
+    let actual = cpu(&ring.graph, &x, TICKS)?;
+    equal("rotation", &actual.trace, &expected, TICKS)?;
+    if actual
+        .work
+        .iter()
+        .any(|w| w.packets != 12 * TICKS as u64 || w.visits != 20 * (TICKS as u64 - 1))
+    {
+        return Err("Rotation changed the sustained workload".into());
+    }
+    for streams in [1, 8, 32, 64, 128, STREAMS] {
+        network.measure(
+            seed,
+            "learned",
+            &query.signals[..streams * query.ticks],
+            query.ticks,
+            json,
+        )?;
+        ring.measure(seed, "ring", &x[..streams * TICKS], TICKS, json)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn run(seed: u64, json: bool, grouped: bool) -> Result<()> {
+    let backend = Backend::new()?;
+    let (network, query) = learned(&backend, seed, grouped)?;
+    for streams in [1, query.signals.len() / query.ticks] {
         network.measure(
             seed,
             "learned",

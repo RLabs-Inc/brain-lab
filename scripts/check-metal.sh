@@ -34,4 +34,5 @@ cmp docs/results/metal-grouping.jsonl "$scratch/grouping"
 "$sequence" dispatch --stages --seed 111001
 "$sequence" hardware --seed 111001
 "$sequence" hardware --grouped --seed 113001
+"$sequence" hardware --concurrency --seed 114001
 echo 'Metal checks passed.'

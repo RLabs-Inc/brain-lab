@@ -29,6 +29,12 @@ REPORTS = {
         "seed case streams method ticks rows bytes checks packets visits peak adaptive_scans steps",
         "wall p95 gpu pack upload",
     ),
+    "concurrency": (
+        ["hardware", "--concurrency", "--seed", "114001", "--json"],
+        94,
+        "seed case streams method ticks rows bytes checks packets visits peak adaptive_scans steps",
+        "wall p95 gpu pack upload",
+    ),
     "submission": (
         ["scripts/check-metal4.sh", "112001"],
         4,
@@ -46,7 +52,7 @@ def summarize(name, launches, output):
     header = fields + [
         f"{metric}_{tag}_ns" for metric in times.split() for tag in ("min", "mid", "max")
     ]
-    paired = name == "grouping"
+    paired = name in ("grouping", "concurrency")
     if paired:
         header.extend(f"wall_launch_{i}_ns" for i in range(1, 4))
     seen = set()
