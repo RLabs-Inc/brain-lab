@@ -1,6 +1,6 @@
 //! Free generation and a minimal text host. No special marker within a line.
 use super::{encode, propagation, Frame};
-use brain_core::sequence::delay::wave::{Path, Wave};
+
 use brain_core::sequence::delay::{relay::Relay, DelayCircuit, Support, WINDOW};
 use std::{
     collections::BTreeMap,
@@ -76,7 +76,7 @@ pub(super) enum Predictor {
 
 pub(super) enum Engine {
     Event(Predictor),
-    Wave(Wave, Path, bool),
+    Wave(Box<propagation::Session>),
 }
 
 impl Default for Engine {
@@ -154,20 +154,20 @@ impl Speaker {
         }
         let network = match &mut self.network {
             Engine::Event(network) => network,
-            Engine::Wave(n, path, quiet) => {
+            Engine::Wave(n) => {
                 if query.is_some() {
-                    let trace = propagation::release(n, *path, &propagation::paced(&history));
+                    let trace = n.answer(&history)?;
                     return propagation::display(trace, &self.vocabulary, stop, out);
                 }
                 history.push(stop);
-                propagation::teach(n, &history, *quiet);
+                n.learn(&history);
                 self.vocabulary.extend(new);
                 return writeln!(
                     out,
                     "taught {} events · {} detectors · {} quiet-only offsets",
                     history.len(),
-                    n.recruited(),
-                    n.quiet_only()
+                    n.network.recruited(),
+                    n.network.quiet_only()
                 );
             }
         };
@@ -241,6 +241,7 @@ pub(super) fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use brain_core::sequence::delay::wave::Path;
 
     #[test]
     fn queries_cannot_teach_or_add_decoding_words() {
@@ -251,7 +252,7 @@ mod tests {
         speaker.line(11, "on two three", &mut io::sink()).unwrap();
         let size = |s: &Speaker| match &s.network {
             Engine::Event(n) => n.recruited(),
-            Engine::Wave(n, ..) => n.recruited(),
+            Engine::Wave(n) => n.network.recruited(),
         };
         let before = size(&speaker);
         speaker.line(11, "> on", &mut output).unwrap();
@@ -293,7 +294,10 @@ mod tests {
             ),
         ] {
             let mut speaker = Speaker {
-                network: Engine::Wave(Wave::default(), path, quiet),
+                network: Engine::Wave(Box::new(
+                    propagation::Session::new(propagation::Backend::Reference, path, quiet)
+                        .unwrap(),
+                )),
                 ..Speaker::default()
             };
             for line in include_str!("../../../../examples/wave.txt")

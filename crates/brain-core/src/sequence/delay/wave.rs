@@ -27,6 +27,18 @@ impl Volley {
         std::array::from_fn(|i| (self.spikes.0[i / 2] >> (32 * (i % 2))) as u32)
     }
 
+    /// Import a packet trace only when every bit is in the sensory alphabet.
+    pub fn from_bits(bits: crate::frontier::Signal) -> Option<Self> {
+        let words =
+            std::array::from_fn(|i| u64::from(bits[2 * i]) | (u64::from(bits[2 * i + 1]) << 32));
+        if words[2] >> (CHANNELS - 128) != 0 {
+            return None;
+        }
+        Some(Self {
+            spikes: Axon(words),
+        })
+    }
+
     pub fn count(self) -> usize {
         self.spikes.0.iter().map(|b| b.count_ones() as usize).sum()
     }

@@ -7,9 +7,12 @@ use brain_core::{
 };
 use metal::{ComputePipelineState, MTLCommandBufferStatus, MTLSize};
 
+use std::rc::Rc;
+
+#[derive(Clone)]
 pub struct Engine {
-    gpu: GpuDevice,
-    pipeline: ComputePipelineState,
+    gpu: Rc<GpuDevice>,
+    pipeline: Rc<ComputePipelineState>,
 }
 
 impl Engine {
@@ -21,28 +24,31 @@ impl Engine {
         );
         gpu.load_shaders(&src)?;
         let pipeline = gpu.get_pipeline("frontier")?;
-        Ok(Self { gpu, pipeline })
+        Ok(Self {
+            gpu: Rc::new(gpu),
+            pipeline: Rc::new(pipeline),
+        })
     }
 
-    pub fn upload(&self, graph: &Graph) -> Result<Resident<'_>> {
+    pub fn upload(&self, graph: &Graph) -> Result<Resident> {
         if std::mem::size_of_val(graph.words()) as u64 > self.gpu.device.max_buffer_length() {
             return Err(BrainError::InvalidConfig(
                 "Graph exceeds Metal buffer limit".into(),
             ));
         }
         Ok(Resident {
-            engine: self,
+            engine: self.clone(),
             graph: GpuBuffer::from_slice(&self.gpu.device, graph.words()),
         })
     }
 }
 
-pub struct Resident<'a> {
-    engine: &'a Engine,
+pub struct Resident {
+    engine: Engine,
     graph: GpuBuffer<u32>,
 }
 
-impl Resident<'_> {
+impl Resident {
     pub fn batch(&self, streams: usize, ticks: usize) -> Result<Batch<'_>> {
         let dev = &self.engine.gpu.device;
         let len = streams.saturating_mul(ticks);
@@ -58,7 +64,7 @@ impl Resident<'_> {
             ));
         }
         Ok(Batch {
-            engine: self.engine,
+            engine: &self.engine,
             graph: &self.graph,
             ticks: ticks as u32,
             input: GpuBuffer::new(dev, len),

@@ -58,6 +58,9 @@ enum Command {
     Wave {
         #[arg(long, value_enum, default_value_t=propagation::Wiring::Intact)]
         path: propagation::Wiring,
+        /// Execute frozen queries on the original or compiled circuit
+        #[arg(long, value_enum, default_value_t=propagation::Backend::Reference)]
+        backend: propagation::Backend,
         /// Teach silence in gaps and for 24 ticks after every lesson
         #[arg(long)]
         quiet: bool,
@@ -296,10 +299,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 speak::Predictor::Relay(if pairs { model.with_pairs() } else { model }),
             );
         }
-        Some(Command::Wave { path, quiet }) => {
+        Some(Command::Wave {
+            path,
+            quiet,
+            backend,
+        }) => {
             return speak::run(
                 args.seed,
-                speak::Engine::Wave(Default::default(), path.into(), quiet),
+                speak::Engine::Wave(Box::new(propagation::Session::new(
+                    backend,
+                    path.into(),
+                    quiet,
+                )?)),
             )
         }
         Some(Command::Propagation(Trials { seeds, json })) => {
