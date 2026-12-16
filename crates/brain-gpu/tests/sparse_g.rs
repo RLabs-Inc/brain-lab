@@ -477,7 +477,7 @@ fn v2_full_sparse_matches_dense_with_delays() {
     let mut spike_data: Vec<u32> = vec![0; neuron_count * history_length as usize];
     // Set up history so we get known firing patterns:
     // Neuron 0 at step 0 (slot 0): fired
-    spike_data[0 * 4 + 0] = 1;
+    spike_data[0] = 1;
     // Neuron 1 at step 3 (slot 3): fired
     spike_data[1 * 4 + 3] = 1;
     // Neuron 2 at step 0 (slot 0): NOT fired
@@ -635,7 +635,7 @@ fn v2_full_sparse_all_features_combined() {
     // delay=1 → step 2, delay=2 → step 1
     let mut spike_data: Vec<u32> = vec![0; neuron_count * history_length as usize];
     // Neuron 0 at step 2: fired
-    spike_data[0 * 4 + 2] = 1;
+    spike_data[2] = 1;
     // Neuron 1 at step 1: fired
     spike_data[1 * 4 + 1] = 1;
     // Neuron 2 at step 2: fired (inhibitory)
