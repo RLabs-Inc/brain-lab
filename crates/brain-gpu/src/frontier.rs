@@ -1,5 +1,6 @@
 //! One submission per batch, with independent clocks and no host readout
 //! between ticks. Buffers persist between calls to the same batch.
+pub mod live;
 use crate::{GpuBuffer, GpuDevice};
 use brain_core::{
     frontier::{Graph, Signal, Work, CAP, DELAYS},
@@ -17,11 +18,23 @@ pub struct Engine {
 
 impl Engine {
     pub fn new() -> Result<Self> {
+        Self::build(false)
+    }
+
+    fn build(live: bool) -> Result<Self> {
         let mut gpu = GpuDevice::new_quiet()?;
         let src = format!(
             "#define DELAYS {DELAYS}u\n#define CAP {CAP}u\n{}",
             include_str!("../shaders/frontier.metal")
         );
+        let src = if live {
+            format!(
+                "#define LIVE_ROWS 1\n{src}\n{}",
+                include_str!("../shaders/teach.metal")
+            )
+        } else {
+            src
+        };
         gpu.load_shaders(&src)?;
         let pipeline = gpu.get_pipeline("frontier")?;
         Ok(Self {
@@ -38,6 +51,7 @@ impl Engine {
         }
         Ok(Resident {
             engine: self.clone(),
+            motor: None,
             graph: GpuBuffer::from_slice(&self.gpu.device, graph.words()),
         })
     }
@@ -46,6 +60,7 @@ impl Engine {
 pub struct Resident {
     engine: Engine,
     graph: GpuBuffer<u32>,
+    motor: Option<GpuBuffer<u32>>,
 }
 
 impl Resident {
@@ -66,6 +81,7 @@ impl Resident {
         Ok(Batch {
             engine: &self.engine,
             graph: &self.graph,
+            motor: self.motor.as_ref(),
             ticks: ticks as u32,
             input: GpuBuffer::new(dev, len),
             output: GpuBuffer::new(dev, len),
@@ -77,6 +93,7 @@ impl Resident {
 pub struct Batch<'a> {
     engine: &'a Engine,
     graph: &'a GpuBuffer<u32>,
+    motor: Option<&'a GpuBuffer<u32>>,
     ticks: u32,
     input: GpuBuffer<Signal>,
     output: GpuBuffer<Signal>,
@@ -106,6 +123,9 @@ impl Batch<'_> {
             .enumerate()
             {
                 encoder.set_buffer(i as u64, Some(buf), 0);
+            }
+            if let Some(motor) = self.motor {
+                encoder.set_buffer(5, Some(&motor.buffer), 0);
             }
             encoder.set_bytes(4, 4, (&self.ticks as *const u32).cast());
             encoder.dispatch_thread_groups(

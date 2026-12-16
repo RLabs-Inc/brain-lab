@@ -58,7 +58,7 @@ enum Command {
     Wave {
         #[arg(long, value_enum, default_value_t=propagation::Wiring::Intact)]
         path: propagation::Wiring,
-        /// Execute frozen queries on the original or compiled circuit
+        /// Choose the learning and execution backend for this session
         #[arg(long, value_enum, default_value_t=propagation::Backend::Reference)]
         backend: propagation::Backend,
         /// Teach silence in gaps and for 24 ticks after every lesson
@@ -77,6 +77,14 @@ enum Command {
         trials: Trials,
         /// Time 1 and 240 streams across three graph sizes on the first world
         #[arg(long)]
+        bench: bool,
+    },
+    /// Compare incremental learning and full rebuilds through a change of teacher
+    LiveCheck {
+        #[command(flatten)]
+        trials: Trials,
+        /// Only benchmark learning followed by one query on the first world
+        #[arg(long, conflicts_with = "seeds")]
         bench: bool,
     },
     /// Practice a shifted sentence form on old names and test new ones
@@ -324,6 +332,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         Some(Command::Frontier { trials, bench }) => {
             return eval::continuation::propagation::frontier::run(
+                args.seed,
+                trials.seeds,
+                trials.json,
+                bench,
+            )
+        }
+        Some(Command::LiveCheck { trials, bench }) => {
+            return eval::continuation::propagation::frontier::live::run(
                 args.seed,
                 trials.seeds,
                 trials.json,

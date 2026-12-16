@@ -1,6 +1,6 @@
 //! Stimulus schedule and observation window shared by the console and evaluator.
 use super::Frame;
-use brain_core::frontier::{Graph, CHANNELS, SILENT};
+use brain_core::frontier::{live::Live, Graph, CHANNELS, SILENT};
 use brain_core::sequence::delay::wave::{Path, Volley, Wave, DELAYS};
 #[cfg(all(target_os = "macos", feature = "metal"))]
 use brain_gpu::frontier::{Engine, Resident};
@@ -22,10 +22,17 @@ pub fn paced(events: &[Frame]) -> Vec<Option<Frame>> {
     ticks
 }
 
-pub fn teach(n: &mut Wave, events: &[Frame], quiet: bool) {
+pub fn lesson(events: &[Frame], quiet: bool) -> Vec<Option<Frame>> {
     let mut ticks = paced(events);
     if quiet {
         ticks.resize(ticks.len() + DELAYS, None);
+    }
+    ticks
+}
+
+pub fn teach(n: &mut Wave, events: &[Frame], quiet: bool) {
+    let ticks = lesson(events, quiet);
+    if quiet {
         n.teach_with_silence(&ticks);
     } else {
         n.teach(&ticks);
@@ -101,6 +108,11 @@ impl From<Wiring> for Path {
 pub enum Backend {
     Reference,
     Packet,
+    /// Update permanent detector rows on the CPU
+    Live,
+    #[cfg(all(target_os = "macos", feature = "metal"))]
+    /// Update the signed weights and run the resulting circuit on Metal
+    MetalLive,
     #[cfg(all(target_os = "macos", feature = "metal"))]
     Metal,
 }
@@ -108,14 +120,17 @@ pub enum Backend {
 enum Cache {
     Reference(Path),
     Packet(Option<Graph>),
+    Live(Box<Live>),
+    #[cfg(all(target_os = "macos", feature = "metal"))]
+    MetalLive(Box<brain_gpu::frontier::live::Live>),
     #[cfg(all(target_os = "macos", feature = "metal"))]
     Metal(Engine, Option<Resident>),
 }
 
-/// The teacher always writes the original weights. Repack lazily on the
-/// first query after teaching. Subsequent queries reuse the same snapshot.
+/// Snapshot backends compile on the first query after a lesson. The two
+/// live backends own their weights and never train a backup Wave.
 pub struct Session {
-    pub(super) network: Wave,
+    network: Wave,
     activity: [u32; CHANNELS],
     quiet: bool,
     cache: Cache,
@@ -132,6 +147,11 @@ impl Session {
         let cache = match backend {
             Backend::Reference => Cache::Reference(path),
             Backend::Packet => Cache::Packet(None),
+            Backend::Live => Cache::Live(Box::default()),
+            #[cfg(all(target_os = "macos", feature = "metal"))]
+            Backend::MetalLive => Cache::MetalLive(Box::new(
+                brain_gpu::frontier::live::Live::new().map_err(io::Error::other)?,
+            )),
             #[cfg(all(target_os = "macos", feature = "metal"))]
             Backend::Metal => Cache::Metal(Engine::new().map_err(io::Error::other)?, None),
         };
@@ -143,8 +163,37 @@ impl Session {
         })
     }
 
-    pub fn learn(&mut self, events: &[Frame]) {
+    #[cfg(all(target_os = "macos", feature = "metal"))]
+    pub fn device_cost(&self) -> Option<brain_gpu::frontier::live::Cost> {
+        if let Cache::MetalLive(n) = &self.cache {
+            Some(n.last_cost())
+        } else {
+            None
+        }
+    }
+
+    pub fn size(&self) -> (usize, usize) {
+        match &self.cache {
+            Cache::Live(n) => (n.layout().rows(), n.layout().quiet_only()),
+            #[cfg(all(target_os = "macos", feature = "metal"))]
+            Cache::MetalLive(n) => (n.rows(), n.quiet_only()),
+            _ => (self.network.recruited(), self.network.quiet_only()),
+        }
+    }
+
+    pub fn learn(&mut self, events: &[Frame]) -> io::Result<()> {
         match &mut self.cache {
+            Cache::Live(n) => {
+                n.teach(&lesson(events, self.quiet), self.quiet)
+                    .map_err(io::Error::other)?;
+                return Ok(());
+            }
+            #[cfg(all(target_os = "macos", feature = "metal"))]
+            Cache::MetalLive(n) => {
+                n.observe(&lesson(events, self.quiet), self.quiet)
+                    .map_err(io::Error::other)?;
+                return Ok(());
+            }
             Cache::Reference(_) => {}
             Cache::Packet(g) => *g = None,
             #[cfg(all(target_os = "macos", feature = "metal"))]
@@ -157,6 +206,7 @@ impl Session {
             }
         }
         teach(&mut self.network, events, self.quiet);
+        Ok(())
     }
 
     pub fn answer(&mut self, events: &[Frame]) -> io::Result<Trace> {
@@ -174,6 +224,20 @@ impl Session {
         };
         let result = match &mut self.cache {
             Cache::Reference(path) => return Ok(release(&self.network, *path, &ticks)),
+            Cache::Live(n) => {
+                let input = stimuli();
+                let mut trace = vec![SILENT; input.len()];
+                n.run(&input, &mut trace).map_err(io::Error::other)?;
+                trace
+            }
+            #[cfg(all(target_os = "macos", feature = "metal"))]
+            Cache::MetalLive(n) => {
+                let input = stimuli();
+                n.batch(1, input.len())
+                    .and_then(|mut b| b.run(&input))
+                    .map_err(io::Error::other)?
+                    .0
+            }
             Cache::Packet(cache) => {
                 let input = stimuli();
                 let g = match cache {
@@ -219,17 +283,20 @@ mod tests {
         let [a, b, c] = [0, 20, 40].map(code);
         for backend in [
             Backend::Packet,
+            Backend::Live,
+            #[cfg(all(target_os = "macos", feature = "metal"))]
+            Backend::MetalLive,
             #[cfg(all(target_os = "macos", feature = "metal"))]
             Backend::Metal,
         ] {
             let mut s = Session::new(backend, Path::Intact, true).unwrap();
             assert_eq!(s.answer(&[a]).unwrap().output[1].count(), 0);
-            s.learn(&[a, b]);
+            s.learn(&[a, b]).unwrap();
             for _ in 0..2 {
                 assert_eq!(s.answer(&[a]).unwrap().output[1].frame(), Some(b));
             }
-            s.learn(&[a, c]);
-            s.learn(&[a, c]);
+            s.learn(&[a, c]).unwrap();
+            s.learn(&[a, c]).unwrap();
             assert_eq!(s.answer(&[a]).unwrap().output[1].frame(), Some(c));
             assert!(Session::new(backend, Path::NoReturn, true).is_err());
         }

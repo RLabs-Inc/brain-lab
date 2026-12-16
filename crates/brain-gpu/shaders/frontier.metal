@@ -8,6 +8,9 @@ kernel void frontier(device const uint *g [[buffer(0)]],
                      device uint *trace [[buffer(2)]],
                      device uint4 *stats [[buffer(3)]],
                      constant uint &ticks [[buffer(4)]],
+#ifdef LIVE_ROWS
+                     device const uint *motor [[buffer(5)]],
+#endif
                      uint stream [[threadgroup_position_in_grid]],
                      uint lane [[thread_index_in_threadgroup]],
                      uint width [[threads_per_simdgroup]]) {
@@ -35,15 +38,22 @@ kernel void frontier(device const uint *g [[buffer(0)]],
                 uint p = due[i], first = g[p+1], count = g[p+2];
                 for (uint k = lane; k < count; k += width) {
                     ++visits;
-                    uint edge = first + 8*k, partner = g[edge];
+#ifdef LIVE_ROWS
+                    uint edge = first + 2*k;
+                    device const uint *projection = motor + 7*g[edge+1];
+#else
+                    uint edge = first + 8*k;
+                    device const uint *projection = g + edge + 1;
+#endif
+                    uint partner = g[edge];
                     bool fires = partner == 0;
                     for (uint m = 0; !fires && m < n; ++m)
                         fires = due[m] == partner;
                     if (!fires) continue;
-                    uint strength = g[edge+1];
+                    uint strength = projection[0];
                     if (strength >= best) {
                         for (uint j = 0; j < 6; ++j)
-                            output[j] = (strength > best ? 0u : output[j]) | g[edge+2+j];
+                            output[j] = (strength > best ? 0u : output[j]) | projection[1+j];
                         best = strength;
                     }
                 }
@@ -77,6 +87,9 @@ kernel void frontier(device const uint *g [[buffer(0)]],
                     uint start = g[a+6], len = g[a+7];
                     for (uint m = 0; m < len; ++m) {
                         uint p = start + 3*m;
+#ifdef LIVE_ROWS
+                        if (!g[p]) continue;
+#endif
                         uint slot = (now + g[p]) % DELAYS;
                         uint dst = atomic_fetch_add_explicit(&sizes[slot], 1u, memory_order_relaxed);
                         if (dst >= CAP) overflow = true;

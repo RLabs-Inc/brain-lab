@@ -292,6 +292,35 @@ mod tests {
     }
 
     #[test]
+    fn incremental_rows_match_wave_after_each_lesson() {
+        let [a, b, c] = [0, 25, 50].map(code);
+        let mut wave = Wave::default();
+        let mut live = crate::frontier::live::Live::default();
+        for quiet in [true, false, true] {
+            for next in [None, Some(b), Some(b), Some(c), Some(a), None] {
+                let ticks = [Some(a), next, None, Some(a), next, Some(c), Some(a), None];
+                if quiet {
+                    wave.teach_with_silence(&ticks);
+                } else {
+                    wave.teach(&ticks);
+                }
+                live.teach(&ticks, quiet).unwrap();
+                assert_eq!(wave.recruited(), live.weights().len());
+                assert_eq!(wave.quiet_only(), live.layout().quiet_only());
+                for (id, cell) in wave.cells.iter().enumerate() {
+                    assert_eq!(cell.weights.0, live.weights()[id]);
+                    let mut projection = [0; 7];
+                    if let Some((strength, spikes)) = cell.projection {
+                        projection[0] = strength as u32;
+                        projection[1..].copy_from_slice(&Volley { spikes }.bits());
+                    }
+                    assert_eq!(projection, live.motor()[id]);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn quiet_supervision_can_precede_or_follow_positive_evidence() {
         let [a, b] = [0, 25].map(code);
         for reverse in [true, false] {

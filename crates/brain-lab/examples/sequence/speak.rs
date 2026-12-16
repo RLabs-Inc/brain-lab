@@ -160,14 +160,14 @@ impl Speaker {
                     return propagation::display(trace, &self.vocabulary, stop, out);
                 }
                 history.push(stop);
-                n.learn(&history);
+                n.learn(&history)?;
                 self.vocabulary.extend(new);
                 return writeln!(
                     out,
                     "taught {} events · {} detectors · {} quiet-only offsets",
                     history.len(),
-                    n.network.recruited(),
-                    n.network.quiet_only()
+                    n.size().0,
+                    n.size().1
                 );
             }
         };
@@ -252,7 +252,7 @@ mod tests {
         speaker.line(11, "on two three", &mut io::sink()).unwrap();
         let size = |s: &Speaker| match &s.network {
             Engine::Event(n) => n.recruited(),
-            Engine::Wave(n) => n.network.recruited(),
+            Engine::Wave(n) => n.size().0,
         };
         let before = size(&speaker);
         speaker.line(11, "> on", &mut output).unwrap();

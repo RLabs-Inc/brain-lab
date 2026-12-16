@@ -1,6 +1,7 @@
 //! Immutable binary coincidence graph. A tick carries packets referencing
 //! outgoing contacts. Only active packets and their contacts need processing.
 //! No per-query array indexed by the number of learned detectors.
+pub mod live;
 use std::collections::BTreeMap;
 
 pub type Signal = [u32; 6];
@@ -129,6 +130,16 @@ impl Graph {
 
     /// Nonzero sensory masks clamp their tick. Every other tick runs freely.
     pub fn run(&self, inputs: &[Signal], output: &mut [Signal]) -> Result<Work, &'static str> {
+        self.execute(inputs, output, None)
+    }
+
+    fn execute(
+        &self,
+        inputs: &[Signal],
+        output: &mut [Signal],
+        rows: Option<&[[u32; 7]]>,
+    ) -> Result<Work, &'static str> {
+        let stride = if rows.is_some() { 2 } else { 8 };
         if inputs.len() != output.len() {
             return Err("Trace lengths must match");
         }
@@ -146,12 +157,16 @@ impl Graph {
                     let p = addr as usize;
                     work.visits += u64::from(g[p + 2]);
                     let first = g[p + 1] as usize;
-                    for e in (first..first + 8 * g[p + 2] as usize).step_by(8) {
+                    for e in (first..first + stride * g[p + 2] as usize).step_by(stride) {
                         let partner = g[e];
                         if partner != 0 && !due.contains(&partner) {
                             continue;
                         }
-                        let strength = g[e + 1];
+                        let projection = match rows {
+                            None => &g[e + 1..e + 8],
+                            Some(table) => &table[g[e + 1] as usize][..],
+                        };
+                        let strength = projection[0];
                         if strength < best {
                             continue;
                         }
@@ -159,7 +174,7 @@ impl Graph {
                             best = strength;
                             *motor = SILENT;
                         }
-                        for (bits, add) in motor.iter_mut().zip(&g[e + 2..e + 8]) {
+                        for (bits, add) in motor.iter_mut().zip(&projection[1..]) {
                             *bits |= add;
                         }
                     }
@@ -177,6 +192,9 @@ impl Graph {
                     }
                     let first = g[a + 6] as usize;
                     for p in (first..first + 3 * g[a + 7] as usize).step_by(3) {
+                        if g[p] == 0 {
+                            continue;
+                        }
                         let slot = (now + g[p] as usize) % DELAYS;
                         if sizes[slot] == CAP {
                             return Err("Arrival queue full");
