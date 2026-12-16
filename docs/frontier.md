@@ -19,7 +19,7 @@ For CPU only, build with `--no-default-features` and use the first two backends.
 
 To keep teaching after the demo, use `cat examples/wave.txt - | target/debug/examples/sequence wave --quiet --backend metal`. Each plain line teaches and each line beginning with `>` starts a read-only query. The host supplies case-sensitive whitespace boundaries, a seeded code per word, one line marker, a two-tick cadence and an observation window of 36 ticks after the prompt. The optional quiet lessons include 24 blank ticks after a line. See [what the network actually learns](return-path.md#what-was-supplied). Nothing is saved when the process ends.
 
-The original CPU backend remains the default and supports the pathway interventions. The new backends support the intact circuit. **All teaching runs on CPU.** A lesson invalidates the previous snapshot. The next query compiles the learned projections and the Metal backend uploads them once. Another query reuses the snapshot. The console still allocates input and trace buffers per query. A failed upload, dispatch or queue overflow is an error. There is no silent fallback.
+The original CPU backend remains the default and supports the pathway interventions. The new backends support the intact circuit. **Teaching for these three backends runs on CPU.** See [resident Metal updates](live.md) and [GPU scheduling](dispatch.md) for the later live backends. A lesson invalidates the previous snapshot. The next query compiles the learned projections and the Metal backend uploads them once. Another query reuses the snapshot. The console still allocates input and trace buffers per query. A failed upload, dispatch or queue overflow is an error. There is no silent fallback.
 
 ## How activity chooses the next work
 

@@ -83,7 +83,7 @@ The task is synthetic. A [simpler first test](docs/propagation.md) worked throug
 
 ### Let spikes schedule the next computation
 
-The [new execution experiment](docs/frontier.md) runs the entire prompt and continuation on CPU or in a single Metal dispatch. The same teacher trains both on CPU. Try the two commands on a Mac with Metal.
+The [frozen graph experiment](docs/frontier.md) runs the entire prompt and continuation on CPU or in a single Metal dispatch. The same teacher trains both on CPU. Try the two commands on a Mac with Metal.
 
 ```sh
 cargo run --quiet --locked -p brain-lab --example sequence -- wave --quiet --backend metal < examples/wave.txt
@@ -91,6 +91,18 @@ target/debug/examples/sequence frontier --seed 108001 --bench
 ```
 
 For Linux or CPU-only use `--no-default-features` and `--backend packet`. On our M1 Max, a single warm query was faster on CPU. A 240-query batch took about the same time on both engines. The study also measures the cost of extra idle connections and of rebuilding a graph after teaching.
+
+### Teach the circuit directly on Metal
+
+In the [live experiment](docs/live.md) the host identifies coincident events. Metal updates the signed synapses and generates a reply from those weights. Reverse the teacher once and both names disappear from every held-out answer. Repeat the reversal and the names return in the new order. A whole-symbol counting model learned faster and matched the final score.
+
+```sh
+cargo run --release --locked -q -p brain-lab --example sequence -- wave --quiet --backend metal-live < examples/wave.txt
+target/release/examples/sequence live-check --seed 109001
+target/release/examples/sequence dispatch --seed 110001
+```
+
+For CPU only, build with `--no-default-features`, use `--backend live` and skip `dispatch`. On a Mac, [check the device](scripts/check-metal.sh) or read the [GPU timing and overload study](docs/dispatch.md). On our M1 Max the CPU finished one teach-and-query cycle faster. With 240 independent queries after a lesson the best Metal schedule finished the batch first. Both comparisons use the same synthetic circuit.
 
 ### Try to fool it
 

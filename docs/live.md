@@ -1,5 +1,56 @@
 # Can one lesson change a resident circuit without rebuilding it?
 
+**Yes.** In the live Metal backend, one lesson changes signed synapses on the GPU and the next query reads their projections directly. The CPU still decides which observations reach which synapses. The [scheduling study](dispatch.md) examines how much time that division costs. The [original packet study](frontier.md) uses a CPU-trained snapshot instead.
+
+## Watch a correction happen
+
+On a Mac with Metal, from the root of the `research/sequence-memory` branch, run the [same 32 lessons](../examples/wave.txt) three times in one process. The shell swaps two fields of the **teacher** in the second and third passes. The questions stay fixed.
+
+```sh
+cargo build --release --locked -p brain-lab --example sequence
+{
+  cat examples/wave.txt
+  for pass in 1 2
+  do
+    awk '$1 != ">" { tmp=$6; $6=$8; $8=tmp } { print }' examples/wave.txt
+  done
+} | target/release/examples/sequence wave --quiet --backend metal-live
+```
+
+The first question in each block is `> mira ta juno ko`. The pair never occurs together during teaching. These are the three observed traces on the M1 Max.
+
+```text
++2 "here" +4 "red" +6 "meets" +8 "gold" +10 [end] [observed 36 ticks]
++2 "here" +6 "meets" +10 [end] [observed 36 ticks]
++2 "here" +4 "gold" +6 "meets" +8 "red" +10 [end] [observed 36 ticks]
+```
+
+Notice the gap. With equal opposing evidence the names disappear. A second pass under the new teacher brings them back in the opposite order. The fourth question uses an unfamiliar name and still gets a partial answer. Silence on some channels is a consequence of the vote rule. It gives no evidence that the model knows when it lacks information.
+
+Use `--no-default-features` at build time and `--backend live` for CPU only. Use `reference` for the original CPU simulator. The earlier `packet` and `metal` backends rebuild snapshots after a lesson. The optional [`metal-wide` backend](dispatch.md#more-room-for-simultaneous-arrivals) allows 256 arrivals at a tick. The console handles lessons and questions as separate commands. It never assumes the next question is available while teaching.
+
+## What changes and who does the work
+
+| Component | Programmed behavior | State from experience |
+|---|---|---|
+| [Console](../crates/brain-lab/examples/sequence/speak.rs) | Case-sensitive whitespace boundaries, seeded 20-of-180 code, collision check, one marker per line, alternating input and blank ticks, optional 24 trailing blank ticks | In-memory code-to-word vocabulary extended on teaching only. Used for display and collision checks |
+| [CPU planner](../crates/brain-core/src/frontier/live.rs) | Consider every single event and pair of events from the last 24 ticks. Group observations by contact key while preserving order within each row | Source masks, channel counts, delay addresses, pair contacts, row IDs, fan-out lists and a negative offset per key with only silent targets |
+| [Metal teacher](../crates/brain-gpu/shaders/teach.metal) or incremental CPU teacher | One signed saturating vote per channel and observation. Add one on active channels and subtract one elsewhere. A supervised blank subtracts one everywhere | 180 signed 32-bit weights per recruited row. Cache a six-word mask and its weakest positive weight only when exactly 20 weights are positive. Otherwise clear all seven words |
+| [Packet executor](../crates/brain-gpu/shaders/frontier.metal) | Clamp inputs, deliver delayed packets, check partners, merge strongest ties, feed actual motor bursts back through the circuit and observe 36 ticks after release | Reads the current contacts and cached projections. Temporary queues start empty for each query. No update from a generated response |
+
+A key recruits a full row at its first active target. Earlier quiet observations initialize every weight to the same nonpositive value. The host packs the initialization or keep flag, stable row number and range of observed masks for each row. A SIMD group of 32 lanes updates one row. The Metal teacher writes both the weights and the current projection to shared GPU buffers. Inference never receives the lesson commands, teacher identity, expected ending or a list of possible replies. A query can propagate a collision even if the console cannot decode it.
+
+The planner indexes an assembly once under its least frequent required spike at recruitment, breaking ties by channel number. It reserves 24 three-word packet headers per source. Each outgoing entry contains a partner address or zero and a stable row number. Only occupied delays schedule packets. Growing lists leave old ranges allocated. A row that loses support stays addressable with a zero projection. There is no pruning. [The host](../crates/brain-gpu/src/frontier/live.rs) copies edited topology ranges and command words, growing shared allocations geometrically and copying old data when needed. It blocks until updates finish. Errors during a staged update invalidate the live device model.
+
+The [evaluator](../crates/brain-lab/examples/sequence/eval/continuation/propagation/frontier/live.rs) alone maintains the original Wave circuit, a newly compiled graph, the incremental CPU learner, a whole-symbol counting control and, on Metal, a separate live device model. After every teaching operation it reads back all signed weights and projections for an exact CPU comparison. Those full reads cost time. They are absent from the console and the [timed runs](../crates/brain-lab/examples/sequence/eval/continuation/propagation/frontier/live/bench.rs).
+
+```sh
+target/release/examples/sequence live-check --seed 109001 --seeds 4
+target/release/examples/sequence live-check --seed 109001 --bench
+```
+
+Use the development build to reproduce the timing protocol below. Add `--json` to either command for machine-readable summaries. The [device check](../scripts/check-metal.sh) runs correctness checks on the release binary. Linux CI reproduces the CPU summaries.
+
 ## Plan before implementation
 
 The [packet study](frontier.md) made repeated inference cheap. A lesson still invalidated the graph. Test an alternative that keeps detector identities stable across lessons, touches only the rows affected by observed events and computes the signed motor update on the GPU. Preserve the original CPU learner and the frozen graph for independent checks. Keep the old console backends available.
