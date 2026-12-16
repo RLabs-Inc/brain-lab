@@ -2,12 +2,16 @@
 //! activity sweep, are checked outside the clock before we publish costs.
 use super::{
     equal, fit, ordering, totals, Backend, Graph, Image, Probe, Result, Signal, Stimuli, Teaching,
-    Work, CHANNELS, SILENT,
+    Traversal, Work, CHANNELS, SILENT,
 };
 use brain_core::frontier::{Cell, Input};
 use brain_gpu::frontier::{Measurement, Resident};
 use serde_json::json;
-use std::{hint::black_box, time::Instant};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    hint::black_box,
+    time::Instant,
+};
 
 // Independent diagnostic. Replay observed CPU spikes through an uncompressed
 // map of contact counts. Never pass this schedule to a model or shader.
@@ -17,17 +21,74 @@ pub(super) struct Ledger {
     scans: usize,
     checks: u64,
     packets: u64,
-    visits: [u64; 3],
+    sparse: u64,
+    full: u64,
+    adaptive: u64,
+    sparse_steps: u64,
+    full_steps: u64,
+    adaptive_steps: u64,
+    striped_steps: u64,
+    packed_steps: u64,
+}
+
+#[derive(Default)]
+struct Due {
+    packets: usize,
+    lists: BTreeMap<Signal, Vec<u64>>,
 }
 
 impl Ledger {
-    pub(super) fn check(&self, i: usize, work: &Work) -> Result<()> {
-        if (work.candidates, work.packets, work.visits)
-            != (self.checks, self.packets, self.visits[i])
-        {
+    fn free_tick(&mut self, slot: &mut Due, rows: u64) {
+        let full_steps = rows.div_ceil(32);
+        let lists = slot.lists.values().flatten();
+        let scan = 2 * lists.clone().count() as u64 >= full_steps;
+        let edges: u64 = lists.clone().sum();
+        let sparse_steps: u64 = lists.map(|n| n.div_ceil(32)).sum();
+        self.scans += usize::from(scan);
+        self.sparse += edges;
+        self.full += rows;
+        self.adaptive += if scan { rows } else { edges };
+        self.sparse_steps += sparse_steps;
+        self.full_steps += full_steps;
+        self.adaptive_steps += if scan { full_steps } else { sparse_steps };
+
+        // Earlier spikes had longer delays to the same arrival time.
+        // Pop the shortest remaining delay of each active source.
+        loop {
+            let mut longest = 0;
+            let mut total = 0;
+            for n in slot.lists.values_mut().filter_map(Vec::pop) {
+                longest = longest.max(n);
+                total += n;
+            }
+            if total == 0 {
+                break;
+            }
+            self.striped_steps += longest;
+            self.packed_steps += total.div_ceil(32);
+        }
+    }
+
+    fn steps(&self, method: Traversal) -> u64 {
+        match method {
+            Traversal::Full => self.full_steps,
+            Traversal::Adaptive => self.adaptive_steps,
+            Traversal::Striped => self.striped_steps,
+            Traversal::Packed => self.packed_steps,
+            Traversal::Sparse => self.sparse_steps,
+        }
+    }
+
+    pub(super) fn check(&self, method: Traversal, work: &Work) -> Result<()> {
+        let visits = match method {
+            Traversal::Full => self.full,
+            Traversal::Adaptive => self.adaptive,
+            Traversal::Sparse | Traversal::Striped | Traversal::Packed => self.sparse,
+        };
+        if (work.candidates, work.packets, work.visits) != (self.checks, self.packets, visits) {
             return Err(format!(
                 "Bad work count {work:?}, expected {} checks, {} packets and {} visits",
-                self.checks, self.packets, self.visits[i]
+                self.checks, self.packets, visits
             )
             .into());
         }
@@ -42,7 +103,6 @@ pub(super) fn ledger(
     ticks: usize,
     work: &[Work],
 ) -> Result<Vec<Ledger>> {
-    use std::collections::{BTreeMap, BTreeSet};
     let mut contacts = BTreeMap::<Input, u64>::new();
     for c in cells {
         *contacts.entry(c.source).or_default() += 1;
@@ -61,15 +121,11 @@ pub(super) fn ledger(
             checks: (ticks * masks) as u64,
             ..Default::default()
         };
-        let mut due = vec![(0usize, 0usize, 0u64); ticks + brain_core::frontier::DELAYS];
+        let mut due = Vec::new();
+        due.resize_with(ticks + brain_core::frontier::DELAYS, Due::default);
         for (t, (&stimulus, &motor)) in input.iter().zip(output).enumerate() {
             if stimulus == SILENT {
-                let (_, lists, edges) = due[t];
-                let scan = 2 * lists >= cells.len().div_ceil(32);
-                row.scans += usize::from(scan);
-                row.visits[0] += edges;
-                row.visits[1] += cells.len() as u64;
-                row.visits[2] += if scan { cells.len() as u64 } else { edges };
+                row.free_tick(&mut due[t], cells.len() as u64);
             }
             let spikes = if stimulus == SILENT { motor } else { stimulus };
             if spikes == SILENT {
@@ -83,15 +139,16 @@ pub(super) fn ledger(
                     .all(|(&need, have)| need & have == need)
                 {
                     let slot = &mut due[t + tap.delay as usize];
-                    slot.0 += 1;
-                    slot.1 += usize::from(n != 0);
-                    slot.2 += n;
+                    slot.packets += 1;
+                    if n > 0 {
+                        slot.lists.entry(tap.signal).or_default().push(n);
+                    }
                     row.packets += 1;
-                    row.peak = row.peak.max(slot.0);
+                    row.peak = row.peak.max(slot.packets);
                 }
             }
         }
-        if row.packets != cpu.packets || row.visits[0] != cpu.visits {
+        if row.packets != cpu.packets || row.sparse != cpu.visits {
             return Err("Diagnostic and packet scheduler disagree".into());
         }
         rows.push(row);
@@ -116,17 +173,27 @@ fn cpu(
     })
 }
 
+struct Device {
+    method: Option<Traversal>,
+    resident: Resident,
+    upload: u128,
+}
+
 struct Setup {
     graph: Graph,
-    devices: [Resident; 4],
+    devices: Vec<Device>,
     cells: Vec<Cell>,
     sizes: [usize; 2],
     packing: [u128; 2],
-    upload: [u128; 4],
 }
 
 impl Setup {
-    fn new(backend: &Backend, cells: &[Cell], activity: &[u32; CHANNELS]) -> Result<Self> {
+    fn new(
+        backend: &Backend,
+        cells: &[Cell],
+        activity: &[u32; CHANNELS],
+        grouped: bool,
+    ) -> Result<Self> {
         let start = Instant::now();
         let graph = Graph::compile(cells, activity)?;
         let packet = start.elapsed().as_nanos();
@@ -135,48 +202,61 @@ impl Setup {
         let packing = [packet, start.elapsed().as_nanos()];
         let sizes = [std::mem::size_of_val(graph.words()), image.bytes()];
         let start = Instant::now();
-        let device = backend.engine.upload(&graph)?;
-        let first = start.elapsed().as_nanos();
-        let start = Instant::now();
-        let sparse = backend.lanes[0].upload(&image)?;
-        let second = start.elapsed().as_nanos();
-        let start = Instant::now();
-        let dense = backend.lanes[1].upload(&image)?;
-        let third = start.elapsed().as_nanos();
-        let start = Instant::now();
-        let adaptive = backend.lanes[2].upload(&image)?;
-        let upload = [first, second, third, start.elapsed().as_nanos()];
+        let resident = backend.engine.upload(&graph)?;
+        let mut devices = vec![Device {
+            method: None,
+            resident,
+            upload: start.elapsed().as_nanos(),
+        }];
+        for &(method, ref pipeline) in &backend.lanes {
+            if !grouped && matches!(method, Traversal::Striped | Traversal::Packed) {
+                continue;
+            }
+            let start = Instant::now();
+            let resident = pipeline.upload(&image)?;
+            devices.push(Device {
+                method: Some(method),
+                resident,
+                upload: start.elapsed().as_nanos(),
+            });
+        }
         Ok(Self {
             graph,
-            devices: [device, sparse, dense, adaptive],
+            devices,
             cells: cells.to_vec(),
             sizes,
             packing,
-            upload,
         })
     }
 
     fn measure(&self, seed: u64, case: &str, x: &[Signal], ticks: usize, json: bool) -> Result<()> {
-        const NAMES: [&str; 6] = ["cpu", "packets", "sparse", "full", "adaptive", "cpu8"];
+        // CPU first, all GPU controls in turn, then the worker pool for a batch.
+        let worker_index = self.devices.len() + 1;
+        let device = |i: usize| i.checked_sub(1).and_then(|j| self.devices.get(j));
+        let name = |i| match device(i) {
+            Some(d) => d.method.map_or("packets", Traversal::name),
+            None if i == 0 => "cpu",
+            None => "cpu8",
+        };
         let streams = x.len() / ticks;
         let mut devices = self
             .devices
             .iter()
-            .map(|d| d.batch(streams, ticks))
+            .map(|d| d.resident.batch(streams, ticks))
             .collect::<std::result::Result<Vec<_>, _>>()?;
-        let mut wall = [[0u128; 31]; 6];
-        let mut gpu = [[0u128; 31]; 6];
-        let mut scores = [Work::default(); 6];
+        let methods = worker_index + usize::from(streams == 240);
+        let mut wall = vec![[0u128; 31]; methods];
+        let mut gpu = vec![[0u128; 31]; methods];
+        let mut scores = vec![Work::default(); methods];
         let expected = cpu(&self.graph, x, ticks)?;
         let counts = ledger(&self.cells, x, &expected.trace, ticks, &expected.work)?;
         let peak = counts.iter().map(|r| r.peak).max().unwrap();
         let scans = counts.iter().map(|r| r.scans).sum::<usize>();
-        let methods = if streams == 240 { 6 } else { 5 };
         let graph = &self.graph;
 
         std::thread::scope(|scope| -> Result<()> {
             let mut workers = vec![];
-            if methods == 6 {
+            if streams == 240 {
                 for slice in x.chunks_exact(x.len() / 8) {
                     let (start, requests) = std::sync::mpsc::sync_channel::<()>(1);
                     let (done, results) = std::sync::mpsc::sync_channel(1);
@@ -196,7 +276,7 @@ impl Setup {
                     let start = Instant::now();
                     let result = black_box(match i {
                         0 => cpu(graph, x, ticks)?,
-                        5 => {
+                        k if k == worker_index => {
                             for (tx, _) in &workers {
                                 tx.send(())?;
                             }
@@ -216,10 +296,10 @@ impl Setup {
                         _ => devices[i - 1].measure(x)?,
                     });
                     let elapsed = start.elapsed().as_nanos();
-                    equal(NAMES[i], &result.trace, &expected.trace, ticks)?;
-                    if (2..=4).contains(&i) {
+                    equal(name(i), &result.trace, &expected.trace, ticks)?;
+                    if let Some(method) = device(i).and_then(|d| d.method) {
                         for (row, obs) in counts.iter().zip(&result.work) {
-                            row.check(i - 2, obs)?;
+                            row.check(method, obs)?;
                         }
                     } else if result.work != expected.work {
                         return Err("Packet counts differ".into());
@@ -227,7 +307,7 @@ impl Setup {
                     scores[i] = totals(&result.work);
                     if repeat >= 5 {
                         wall[i][repeat - 5] = elapsed;
-                        if (1..=4).contains(&i) {
+                        if device(i).is_some() {
                             gpu[i][repeat - 5] =
                                 result.gpu.ok_or("Missing Metal command time")?.as_nanos();
                         }
@@ -239,24 +319,26 @@ impl Setup {
         for i in 0..methods {
             wall[i].sort_unstable();
             gpu[i].sort_unstable();
-            let index = usize::from((2..=4).contains(&i));
+            let method = device(i).and_then(|d| d.method);
+            let steps = method.map(|m| counts.iter().map(|r| r.steps(m)).sum::<u64>());
+            let index = usize::from(method.is_some());
             let work = scores[i];
             let mid = wall[i][15];
             let p95 = wall[i][29];
-            let device = (1..=4).contains(&i).then_some(gpu[i][15]);
-            let upload = i.checked_sub(1).and_then(|j| self.upload.get(j));
+            let upload = device(i).map(|d| d.upload);
+            let command = device(i).map(|_| gpu[i][15]);
             if json {
                 println!(
                     "{}",
                     json!({"seed":seed,"case":case,"streams":streams,"ticks":ticks,
-                    "method":NAMES[i],"rows":self.cells.len(),"bytes":self.sizes[index],"pack_ns":self.packing[index],"upload_ns":upload,
+                    "method":name(i),"rows":self.cells.len(),"bytes":self.sizes[index],"pack_ns":self.packing[index],"upload_ns":upload,
                     "checks":work.candidates,"packets":work.packets,"visits":work.visits,"peak":peak,"adaptive_scans":scans,
-                    "wall_ns":mid,"p95_ns":p95,"gpu_ns":device})
+                    "wall_ns":mid,"p95_ns":p95,"gpu_ns":command,"steps":steps})
                 );
             } else {
                 let us =
-                    device.map_or_else(|| "—".to_string(), |v| format!("{:.2}", v as f64 / 1e3));
-                println!("{case:10} ×{streams:3} · {:8} · median {:8.2} µs · p95 {:8.2} µs · GPU {us} µs · {} packets · {} visits",NAMES[i],mid as f64/1e3,p95 as f64/1e3,work.packets,work.visits);
+                    command.map_or_else(|| "—".to_string(), |v| format!("{:.2}", v as f64 / 1e3));
+                println!("{case:10} ×{streams:3} · {:8} · median {:8.2} µs · p95 {:8.2} µs · GPU {us} µs · {} packets · {} visits",name(i),mid as f64/1e3,p95 as f64/1e3,work.packets,work.visits);
             }
         }
         Ok(())
@@ -287,12 +369,80 @@ fn fixture() -> Vec<Cell> {
     cells
 }
 
-pub(crate) fn run(seed: u64, json: bool) -> Result<()> {
+// One fixed coincidence graph, indexed by either end of each active
+// pair. The first 512 rows also fix mask numbering across layouts.
+fn recurrent() -> Vec<Cell> {
+    let tap = |i: u32, delay| Input {
+        signal: [1 << i, 0, 0, 0, 0, 0],
+        delay,
+    };
+    let mut cells = vec![];
+    for delay in 1..=2 {
+        for source in 18..32 {
+            for partner in 0..32 {
+                if cells.len() < 512 && (delay > 1 || source > partner) {
+                    cells.push(Cell {
+                        source: tap(source, delay),
+                        partner: Some(tap(partner, 1)),
+                        strength: 1,
+                        output: tap(source, 1).signal,
+                    });
+                }
+            }
+        }
+    }
+    for left in 0..16 {
+        for right in 16..18 {
+            cells.push(Cell {
+                source: tap(left, 1),
+                partner: Some(tap(right, 1)),
+                strength: 1,
+                // Each of the 18 bits is needed again at the next tick.
+                output: tap(if right == 16 { left } else { 16 + left % 2 }, 1).signal,
+            });
+        }
+    }
+    cells
+}
+
+fn feedback(backend: &Backend, seed: u64, json: bool) -> Result<()> {
+    const TICKS: usize = 513;
+    let mut x = [SILENT; TICKS];
+    x[0][0] = (1 << 18) - 1;
+    let mut cells = recurrent();
+    let mut wanted = [x[0]; TICKS];
+    wanted[0] = SILENT;
+    for (case, lists) in [("loop16", 16), ("loop2", 2)] {
+        if lists == 2 {
+            for cell in &mut cells[512..] {
+                std::mem::swap(&mut cell.source, cell.partner.as_mut().unwrap());
+            }
+        }
+        let setup = Setup::new(backend, &cells, &[0; CHANNELS], true)?;
+        let result = cpu(&setup.graph, &x, TICKS)?;
+        equal(case, &result.trace, &wanted, TICKS)?;
+        let row = &ledger(&cells, &x, &result.trace, TICKS, &result.work)?[0];
+        let free = TICKS as u64 - 1;
+        if cells.len() != 544
+            || row.packets != 18 * TICKS as u64
+            || row.sparse != 32 * free
+            || row.sparse_steps != lists * free
+            || row.striped_steps != 32 / lists * free
+            || row.packed_steps != free
+        {
+            return Err("Recurrent control changed its workload".into());
+        }
+        setup.measure(seed, case, &x, TICKS, json)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn run(seed: u64, json: bool, grouped: bool) -> Result<()> {
     let backend = Backend::new()?;
     let w = ordering::two_cues(seed);
     let (n, activity) = fit(&w, 0, Teaching::Original);
     let query = Stimuli::new(&w, Probe::Ordinary);
-    let network = Setup::new(&backend, &n.projections(), &activity)?;
+    let network = Setup::new(&backend, &n.projections(), &activity, grouped)?;
     let actual = cpu(&network.graph, &query.signals, query.ticks)?;
     equal(
         "CPU",
@@ -309,7 +459,7 @@ pub(crate) fn run(seed: u64, json: bool) -> Result<()> {
             json,
         )?;
     }
-    let graph = Setup::new(&backend, &fixture(), &[0; CHANNELS])?;
+    let graph = Setup::new(&backend, &fixture(), &[0; CHANNELS], grouped)?;
     for (case, offset, size) in [
         ("quiet", 0, 0),
         ("low1", 0, 1),
@@ -338,7 +488,11 @@ pub(crate) fn run(seed: u64, json: bool) -> Result<()> {
             event[0] |= 1 << bit;
         }
     }
-    graph.measure(seed, "mixed", &mixed, mixed.len(), json)
+    graph.measure(seed, "mixed", &mixed, mixed.len(), json)?;
+    if grouped {
+        feedback(&backend, seed, json)?;
+    }
+    Ok(())
 }
 
 /// Only for the native API comparison. Generate a fresh public synthetic
@@ -359,7 +513,7 @@ pub(crate) fn fixture_for_submission(seed: u64) -> Result<()> {
     equal("CPU", &result.trace, &oracle, query.ticks)?;
     let counts: Vec<_> = ledger(&cells, &query.signals, &oracle, query.ticks, &result.work)?
         .into_iter()
-        .flat_map(|row| [row.checks, row.packets, row.visits[0], 0])
+        .flat_map(|row| [row.checks, row.packets, row.sparse, 0])
         .collect();
     serde_json::to_writer(
         io::stdout().lock(),

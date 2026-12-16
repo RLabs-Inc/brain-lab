@@ -23,13 +23,13 @@ struct Backend {
     #[cfg(all(target_os = "macos", feature = "metal"))]
     engine: Engine,
     #[cfg(all(target_os = "macos", feature = "metal"))]
-    lanes: [Lanes; 3],
+    lanes: Vec<(Traversal, Lanes)>,
 }
 impl Backend {
     fn new() -> Result<Self> {
         #[cfg(all(target_os = "macos", feature = "metal"))]
         eprintln!(
-            "Checking every tick on Wave, CPU and Metal packets, sparse, full and adaptive SIMD histories"
+            "Checking every tick on Wave, CPU and Metal packets, sparse, full, adaptive, striped and packed SIMD histories"
         );
         #[cfg(not(all(target_os = "macos", feature = "metal")))]
         eprintln!("Checking reference and packet CPU only");
@@ -37,11 +37,10 @@ impl Backend {
             #[cfg(all(target_os = "macos", feature = "metal"))]
             engine: Engine::new()?,
             #[cfg(all(target_os = "macos", feature = "metal"))]
-            lanes: [
-                Lanes::new(Traversal::Sparse)?,
-                Lanes::new(Traversal::Full)?,
-                Lanes::new(Traversal::Adaptive)?,
-            ],
+            lanes: Traversal::ALL
+                .into_iter()
+                .map(|method| Ok((method, Lanes::new(method)?)))
+                .collect::<Result<_>>()?,
         })
     }
 }
@@ -177,11 +176,11 @@ fn verify(w: &World, teacher: usize, mode: Teaching, _backend: &Backend) -> Resu
     #[cfg(all(target_os = "macos", feature = "metal"))]
     let histories = {
         let image = Image::compile(&cells)?;
-        [
-            _backend.lanes[0].upload(&image)?,
-            _backend.lanes[1].upload(&image)?,
-            _backend.lanes[2].upload(&image)?,
-        ]
+        _backend
+            .lanes
+            .iter()
+            .map(|(method, device)| Ok((*method, device.upload(&image)?)))
+            .collect::<Result<Vec<_>>>()?
     };
     let mut digest = Sha256::new();
     let mut cases = vec![];
@@ -200,16 +199,11 @@ fn verify(w: &World, teacher: usize, mode: Teaching, _backend: &Backend) -> Resu
                 return Err("Metal work counts differ".into());
             }
             let ledger = hardware::ledger(&cells, &inputs.signals, &expected, ticks, &work)?;
-            for (i, model) in histories.iter().enumerate() {
+            for (method, model) in &histories {
                 let (raw, tally) = model.batch(num, ticks)?.run(&inputs.signals)?;
-                equal(
-                    ["sparse history", "full history", "adaptive history"][i],
-                    &raw,
-                    &expected,
-                    ticks,
-                )?;
+                equal(method.name(), &raw, &expected, ticks)?;
                 for (row, obs) in ledger.iter().zip(&tally) {
-                    row.check(i, obs)?;
+                    row.check(*method, obs)?;
                 }
             }
         }

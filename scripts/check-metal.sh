@@ -25,10 +25,13 @@ done
 cmp docs/results/live.jsonl "$scratch/live"
 "$sequence" frontier --seed 111001 --seeds 4 --json > "$scratch/lanes"
 cmp docs/results/metal-lanes.jsonl "$scratch/lanes"
+"$sequence" frontier --seed 113001 --seeds 4 --json > "$scratch/grouping"
+cmp docs/results/metal-grouping.jsonl "$scratch/grouping"
 
 # These validate traces, work and weights. Timing is machine-dependent.
 "$sequence" dispatch --seed 110001
 "$sequence" dispatch --wide --seed 110002
 "$sequence" dispatch --stages --seed 111001
 "$sequence" hardware --seed 111001
+"$sequence" hardware --grouped --seed 113001
 echo 'Metal checks passed.'

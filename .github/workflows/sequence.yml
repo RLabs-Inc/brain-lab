@@ -23,6 +23,7 @@ on:
       - docs/results/frontier.jsonl
       - docs/results/live.jsonl
       - docs/results/metal-lanes.jsonl
+      - docs/results/metal-grouping.jsonl
       - docs/results/structure.jsonl
       - docs/results/pulse-scale.jsonl
       - Cargo.lock
@@ -48,6 +49,7 @@ on:
       - docs/results/frontier.jsonl
       - docs/results/live.jsonl
       - docs/results/metal-lanes.jsonl
+      - docs/results/metal-grouping.jsonl
       - docs/results/structure.jsonl
       - docs/results/pulse-scale.jsonl
       - Cargo.lock

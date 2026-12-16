@@ -90,6 +90,9 @@ enum Command {
     #[cfg(all(target_os = "macos", feature = "metal"))]
     /// Time full and sparse traversal on frozen graphs and controlled bursts
     Hardware {
+        /// Also compare striped and packed schedules, including sustained feedback
+        #[arg(long, conflicts_with = "submission_input")]
+        grouped: bool,
         /// Pipe a synthetic graph, stimuli and separate CPU checks to scripts/check-metal4.sh
         #[arg(long, conflicts_with = "json")]
         submission_input: bool,
@@ -361,6 +364,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         #[cfg(all(target_os = "macos", feature = "metal"))]
         Some(Command::Hardware {
+            grouped,
             submission_input,
             json,
         }) => {
@@ -369,7 +373,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     args.seed,
                 );
             }
-            return eval::continuation::propagation::frontier::hardware::run(args.seed, json);
+            return eval::continuation::propagation::frontier::hardware::run(
+                args.seed, json, grouped,
+            );
         }
         #[cfg(all(target_os = "macos", feature = "metal"))]
         Some(Command::Dispatch { stages, wide, json }) => {
