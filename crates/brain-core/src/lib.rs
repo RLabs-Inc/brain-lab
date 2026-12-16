@@ -38,3 +38,6 @@ pub mod circuit;
 
 /// Sparse recurrent sequence memory.
 pub mod sequence;
+
+/// Activity-driven execution of compiled coincidence graphs.
+pub mod frontier;

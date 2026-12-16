@@ -1,0 +1,197 @@
+//! One submission per batch, with independent clocks and no host readout
+//! between ticks. Buffers persist between calls to the same batch.
+use crate::{GpuBuffer, GpuDevice};
+use brain_core::{
+    frontier::{Graph, Signal, Work, CAP, DELAYS},
+    BrainError, Result,
+};
+use metal::{ComputePipelineState, MTLCommandBufferStatus, MTLSize};
+
+pub struct Engine {
+    gpu: GpuDevice,
+    pipeline: ComputePipelineState,
+}
+
+impl Engine {
+    pub fn new() -> Result<Self> {
+        let mut gpu = GpuDevice::new_quiet()?;
+        let src = format!(
+            "#define DELAYS {DELAYS}u\n#define CAP {CAP}u\n{}",
+            include_str!("../shaders/frontier.metal")
+        );
+        gpu.load_shaders(&src)?;
+        let pipeline = gpu.get_pipeline("frontier")?;
+        Ok(Self { gpu, pipeline })
+    }
+
+    pub fn upload(&self, graph: &Graph) -> Result<Resident<'_>> {
+        if std::mem::size_of_val(graph.words()) as u64 > self.gpu.device.max_buffer_length() {
+            return Err(BrainError::InvalidConfig(
+                "Graph exceeds Metal buffer limit".into(),
+            ));
+        }
+        Ok(Resident {
+            engine: self,
+            graph: GpuBuffer::from_slice(&self.gpu.device, graph.words()),
+        })
+    }
+}
+
+pub struct Resident<'a> {
+    engine: &'a Engine,
+    graph: GpuBuffer<u32>,
+}
+
+impl Resident<'_> {
+    pub fn batch(&self, streams: usize, ticks: usize) -> Result<Batch<'_>> {
+        let dev = &self.engine.gpu.device;
+        let len = streams.saturating_mul(ticks);
+        // Each directory, packet and edge can be visited at most once per
+        // tick. Bound shader counters and byte addressing before dispatch.
+        if len == 0
+            || len > u32::MAX as usize / 6
+            || ticks.saturating_mul(self.graph.count) > u32::MAX as usize
+            || len as u64 * std::mem::size_of::<Signal>() as u64 > dev.max_buffer_length()
+        {
+            return Err(BrainError::InvalidConfig(
+                "Invalid batch size or counter range".into(),
+            ));
+        }
+        Ok(Batch {
+            engine: self.engine,
+            graph: &self.graph,
+            ticks: ticks as u32,
+            input: GpuBuffer::new(dev, len),
+            output: GpuBuffer::new(dev, len),
+            stats: GpuBuffer::new(dev, streams),
+        })
+    }
+}
+
+pub struct Batch<'a> {
+    engine: &'a Engine,
+    graph: &'a GpuBuffer<u32>,
+    ticks: u32,
+    input: GpuBuffer<Signal>,
+    output: GpuBuffer<Signal>,
+    stats: GpuBuffer<[u32; 4]>,
+}
+
+impl Batch<'_> {
+    pub fn run(&mut self, inputs: &[Signal]) -> Result<(Vec<Signal>, Vec<Work>)> {
+        if inputs.len() != self.input.count {
+            return Err(BrainError::InvalidConfig(
+                "Input length differs from batch size".into(),
+            ));
+        }
+        self.input.write(inputs);
+        objc::rc::autoreleasepool(|| {
+            let cmd = self.engine.gpu.new_command_buffer();
+            let encoder = cmd.new_compute_command_encoder();
+            let pipeline = &self.engine.pipeline;
+            encoder.set_compute_pipeline_state(pipeline);
+            for (i, buf) in [
+                &self.graph.buffer,
+                &self.input.buffer,
+                &self.output.buffer,
+                &self.stats.buffer,
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                encoder.set_buffer(i as u64, Some(buf), 0);
+            }
+            encoder.set_bytes(4, 4, (&self.ticks as *const u32).cast());
+            encoder.dispatch_thread_groups(
+                MTLSize::new(self.stats.count as u64, 1, 1),
+                MTLSize::new(pipeline.thread_execution_width(), 1, 1),
+            );
+            encoder.end_encoding();
+            cmd.commit();
+            cmd.wait_until_completed();
+            if cmd.status() != MTLCommandBufferStatus::Completed {
+                return Err(BrainError::Gpu(format!(
+                    "Event dispatch failed: {:?}",
+                    cmd.status()
+                )));
+            }
+            let mut work = Vec::with_capacity(self.stats.count);
+            for &[c, p, v, failed] in self.stats.as_slice() {
+                if failed != 0 {
+                    return Err(BrainError::Gpu("Arrival queue full".into()));
+                }
+                work.push(Work {
+                    candidates: c.into(),
+                    packets: p.into(),
+                    visits: v.into(),
+                });
+            }
+            Ok((self.output.read(), work))
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use brain_core::frontier::{Cell, Input, SILENT};
+
+    #[test]
+    fn mixed_bursts_delays_and_overload_match_cpu() {
+        let engine = Engine::new().unwrap();
+        let input = |x, delay| Input {
+            signal: [x, 0, 0, 0, 0, 0],
+            delay,
+        };
+        let edge = |v| Cell {
+            source: input(v, 1),
+            partner: None,
+            strength: 1,
+            output: [2, 0, 0, 0, 0, 0],
+        };
+        let mut cells: Vec<_> = (1..=CAP as u32 + 1).map(edge).collect();
+        cells.push(Cell {
+            source: input(2, 1),
+            partner: Some(input(1, DELAYS as u32)),
+            strength: 1,
+            output: [4, 0, 0, 0, 0, 0],
+        });
+        let graph = Graph::compile(&cells, &[0; 192]).unwrap();
+        let resident = engine.upload(&graph).unwrap();
+        let mut batch = resident.batch(1, DELAYS + 3).unwrap();
+        let mut ticks = [SILENT; DELAYS + 3];
+        ticks[0][0] = 127;
+        assert!(batch
+            .run(&ticks)
+            .unwrap_err()
+            .to_string()
+            .contains("queue full"));
+        ticks[0][0] = 1;
+        let mut expected = [SILENT; DELAYS + 3];
+        let work = graph.run(&ticks, &mut expected).unwrap();
+        assert_eq!(expected[DELAYS][0], 6);
+        assert_eq!(batch.run(&ticks).unwrap(), (expected.to_vec(), vec![work]));
+    }
+
+    #[test]
+    fn a_firing_launches_the_next_inputs() {
+        let engine = Engine::new().unwrap();
+        let mask = |v| [v, 0, 0, 0, 0, 0];
+        let cells = [(1, 2), (2, 4)].map(|(from, to)| Cell {
+            source: Input {
+                signal: mask(from),
+                delay: 2,
+            },
+            partner: None,
+            strength: 1,
+            output: mask(to),
+        });
+        let graph = Graph::compile(&cells, &[0; 192]).unwrap();
+        let resident = engine.upload(&graph).unwrap();
+        let mut batch = resident.batch(1, 5).unwrap();
+        let (out, _) = batch
+            .run(&[mask(1), SILENT, SILENT, SILENT, SILENT])
+            .unwrap();
+        assert_eq!(out, [SILENT, SILENT, mask(2), SILENT, mask(4)]);
+    }
+}

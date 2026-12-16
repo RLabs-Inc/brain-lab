@@ -47,3 +47,6 @@ pub use sparse::{
     encode_transmit_v2_no_delay_sparse, encode_transmit_v2_sparse,
     SparseSynapseIndex,
 };
+
+/// Compiled event-driven CPU/Metal comparison.
+pub mod frontier;

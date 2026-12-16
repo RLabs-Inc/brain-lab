@@ -1,4 +1,5 @@
 //! Only the evaluator knows a volley is an ending, a name, or a mistake.
+pub(crate) mod frontier;
 mod ordering;
 use super::{generate, End, Frame, Learner, Method, World};
 use crate::propagation::{paced, release, teach, Trace, TICKS};

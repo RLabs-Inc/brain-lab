@@ -22,6 +22,11 @@ impl From<Frame> for Volley {
 }
 
 impl Volley {
+    /// Lossless observation of silent, single and superposed bursts.
+    pub fn bits(self) -> crate::frontier::Signal {
+        std::array::from_fn(|i| (self.spikes.0[i / 2] >> (32 * (i % 2))) as u32)
+    }
+
     pub fn count(self) -> usize {
         self.spikes.0.iter().map(|b| b.count_ones() as usize).sum()
     }
@@ -90,6 +95,28 @@ pub struct Wave {
 }
 
 impl Wave {
+    /// Snapshot only contacts with a live motor projection. This borrows
+    /// no teaching state and must be regenerated after further learning.
+    pub fn projections(&self) -> Vec<crate::frontier::Cell> {
+        use crate::frontier::{Cell, Input};
+        let input = |t: Tap| Input {
+            signal: Volley::from(t.pattern).bits(),
+            delay: u32::from(t.delay),
+        };
+        self.ids
+            .iter()
+            .filter_map(|(contacts, &id)| {
+                let (strength, spikes) = self.cells[id].projection?;
+                Some(Cell {
+                    source: input(contacts.0),
+                    partner: contacts.1.map(input),
+                    strength: strength as u32,
+                    output: Volley { spikes }.bits(),
+                })
+            })
+            .collect()
+    }
+
     pub fn recruited(&self) -> usize {
         self.cells.len()
     }

@@ -68,6 +68,14 @@ enum Command {
     Quiet(Trials),
     /// Can a returning volley determine the order of two names?
     Ordering(Trials),
+    /// Check each spike against the reference. Default macOS builds also run Metal
+    Frontier {
+        #[command(flatten)]
+        trials: Trials,
+        /// Time 1 and 240 streams across three graph sizes on the first world
+        #[arg(long)]
+        bench: bool,
+    },
     /// Practice a shifted sentence form on old names and test new ones
     Practice(Trials),
     /// Change sentence length and measure transfer between learned forms
@@ -302,6 +310,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         Some(Command::Ordering(Trials { seeds, json })) => {
             return compare(args.seed, seeds, json, Study::Ordering)
+        }
+        Some(Command::Frontier { trials, bench }) => {
+            return eval::continuation::propagation::frontier::run(
+                args.seed,
+                trials.seeds,
+                trials.json,
+                bench,
+            )
         }
         Some(Command::Practice(Trials { seeds, json })) => {
             return eval::continuation::relay::forms::practice::run(args.seed, seeds, json)

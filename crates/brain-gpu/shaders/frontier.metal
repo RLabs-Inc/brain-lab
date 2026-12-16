@@ -1,0 +1,96 @@
+#include <metal_stdlib>
+using namespace metal;
+
+// One SIMD group per query. Packed graph addresses count uints. No random
+// tie breaking: combine every maximal projection across the entire group.
+kernel void frontier(device const uint *g [[buffer(0)]],
+                     device const uint *inputs [[buffer(1)]],
+                     device uint *trace [[buffer(2)]],
+                     device uint4 *stats [[buffer(3)]],
+                     constant uint &ticks [[buffer(4)]],
+                     uint stream [[threadgroup_position_in_grid]],
+                     uint lane [[thread_index_in_threadgroup]],
+                     uint width [[threads_per_simdgroup]]) {
+    threadgroup uint wheel[DELAYS * CAP];
+    threadgroup atomic_uint sizes[DELAYS];
+    for (uint i = lane; i < DELAYS; i += width)
+        atomic_store_explicit(&sizes[i], 0u, memory_order_relaxed);
+    uint candidates = 0, packets = 0, visits = 0;
+    bool overflow = false;
+    for (uint tick = 0; tick < ticks; ++tick) {
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        uint now = tick % DELAYS;
+        uint base = 6 * (stream * ticks + tick);
+        uint stimulus[6], output[6] = {};
+        bool clamped = false;
+        for (uint j = 0; j < 6; ++j) {
+            stimulus[j] = inputs[base+j];
+            clamped |= stimulus[j] != 0;
+        }
+        uint best = 0;
+        uint n = atomic_load_explicit(&sizes[now], memory_order_relaxed);
+        if (!clamped && n) {
+            threadgroup uint *due = wheel + now * CAP;
+            for (uint i = 0; i < n; ++i) {
+                uint p = due[i], first = g[p+1], count = g[p+2];
+                for (uint k = lane; k < count; k += width) {
+                    ++visits;
+                    uint edge = first + 8*k, partner = g[edge];
+                    bool fires = partner == 0;
+                    for (uint m = 0; !fires && m < n; ++m)
+                        fires = due[m] == partner;
+                    if (!fires) continue;
+                    uint strength = g[edge+1];
+                    if (strength >= best) {
+                        for (uint j = 0; j < 6; ++j)
+                            output[j] = (strength > best ? 0u : output[j]) | g[edge+2+j];
+                        best = strength;
+                    }
+                }
+            }
+            uint top = simd_max(best);
+            for (uint j = 0; j < 6; ++j)
+                output[j] = simd_or(best == top ? output[j] : 0u);
+        }
+        // Consume before refilling, including paths exactly one wheel long.
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        if (lane == 0) {
+            atomic_store_explicit(&sizes[now], 0u, memory_order_relaxed);
+            for (uint j = 0; j < 6; ++j) trace[base+j] = output[j];
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        for (uint j = 0; j < 6; ++j) {
+            uint bits = clamped ? stimulus[j] : output[j];
+            while (bits) {
+                uint key = 2 * (32*j + ctz(bits));
+                bits &= bits - 1;
+                uint first = g[key], count = g[key+1];
+                for (uint k = lane; k < count; k += width) {
+                    ++candidates;
+                    uint a = first + 8*k;
+                    bool fires = true;
+                    for (uint b = 0; b < 6; ++b) {
+                        uint required = g[a+b];
+                        fires &= ((clamped ? stimulus[b] : output[b]) & required) == required;
+                    }
+                    if (!fires) continue;
+                    uint start = g[a+6], len = g[a+7];
+                    for (uint m = 0; m < len; ++m) {
+                        uint p = start + 3*m;
+                        uint slot = (now + g[p]) % DELAYS;
+                        uint dst = atomic_fetch_add_explicit(&sizes[slot], 1u, memory_order_relaxed);
+                        if (dst >= CAP) overflow = true;
+                        else wheel[slot*CAP+dst] = p;
+                        ++packets;
+                    }
+                }
+            }
+        }
+        if (simd_any(overflow)) {
+            if (lane == 0) stats[stream] = uint4(0,0,0,1);
+            return;
+        }
+    }
+    uint4 totals = uint4(simd_sum(candidates),simd_sum(packets),simd_sum(visits),0);
+    if (lane == 0) stats[stream] = totals;
+}
