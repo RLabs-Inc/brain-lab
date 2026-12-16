@@ -15,3 +15,13 @@ Time from pre-encoded lesson ticks and prompt masks to returned raw traces and w
 ### Development check
 
 On world 42 the two waits, reuse, combined encoders and split-bit version respectively took 769, 745, 542 and 520 µs for one stream, with 118 µs on CPU. With 240 streams the split-bit median was 685 µs against 1,010 µs on CPU but the p95 was 1,711 µs against 1,145 µs. No timestamp was missing. We also time preparation of the lesson on the host, including topology changes and writes to shared teaching buffers. CPU preparation includes applying the signed weights. These stage times have different meanings. Keep this comparison and the full distribution summaries. Use the development profile at optimization level 2 as before. Run the release build separately as a compiler sensitivity check.
+
+## First measurements and an overload check
+
+The [reserved summary](results/dispatch-cost.csv) covers three process launches per build. On release the one-query median moved from 741 to 729 to 534 to 523 µs. With 240 queries it moved from 1,047 to 935 to 708 to 695 µs. These use four scheduling variants in order. They are after a lesson, with each held query restarting its clock.
+
+A new stress test uses overlapping codes, a forced collision, variable gaps, noisy lessons, repeated events, intermittent suppression and 55-tick queries. The initial assumption that all streams would fit was wrong. Seed 31 produced **8 queue overflows out of 286 queries** on incremental CPU and both Metal mappings. All other traces matched the original CPU simulator. Keep these errors in the test. Compare individually so that a rejected batch cannot conceal failures. A separate boundary test fills a slot at the maximum 24-tick delay with 64 simultaneous arrivals and requires an explicit error at 65. A failed combined update cannot serve a stale answer.
+
+### Follow-up protocol
+
+Keep the original 64-entry limit. Test an opt-in 256-entry limit on Metal to see if the failures are recoverable with more threadgroup memory. Require agreement with the original CPU simulator on every completed stream. The constructed stress vocabulary has ten source masks, so even if all ten matched at every delay there would be at most 240 packets in one slot. Verify the implementation still rejects overflow at its new bound. Keep this option explicit and never retry a failed prediction in a different engine. Compare standard and wide on a fresh world 110002 with the same split-bit mapping, combined submission and 1, 16 and 240 stream protocol in release. Include the CPU and measure three launches.

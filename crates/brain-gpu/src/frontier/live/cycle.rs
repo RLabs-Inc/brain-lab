@@ -186,4 +186,130 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn full_wheel_slot_then_overflow_is_an_error_on_both_lane_mappings() {
+        use brain_core::frontier::{CAP, DELAYS};
+        let code = |v: u8| Frame::new(std::array::from_fn(|i| v + i as u8)).unwrap();
+        for policy in [Schedule::Combined, Schedule::SplitBits] {
+            let mut gpu = Cycle::new(policy).unwrap();
+            let mut cpu = Cpu::default();
+            let mut input = [SILENT; 2 * DELAYS + 1];
+            // A simultaneous superposition drives every source. Each
+            // packet arrives exactly one wheel revolution later.
+            input[0] = [u32::MAX; 6];
+            for i in 0..=CAP {
+                let mut lesson = [None; DELAYS + 1];
+                lesson[0] = Some(code(i as u8));
+                lesson[DELAYS] = Some(code(150));
+                cpu.teach(&lesson, false).unwrap();
+                let mut out = [SILENT; 2 * DELAYS + 1];
+                let expected = cpu.run(&input, &mut out);
+                let actual = gpu.run(&lesson, false, &input, input.len());
+                if i == CAP {
+                    assert_eq!(expected.unwrap_err(), "Arrival queue full");
+                    assert!(
+                        matches!(actual,Err(BrainError::Gpu(ref msg)) if msg=="Arrival queue full")
+                    );
+                    assert!(gpu.audit().is_err());
+                    assert!(gpu.run(&[], false, &input, input.len()).is_err());
+                } else {
+                    let result = actual.unwrap();
+                    assert_eq!(result.trace, out);
+                    assert_eq!(result.work, [expected.unwrap()]);
+                    assert_eq!(result.work[0].packets, i as u64 + 1);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn irregular_streams_with_collisions_match_after_every_update() {
+        use rand::{rngs::StdRng, Rng, SeedableRng};
+        let mut rng = StdRng::seed_from_u64(31);
+        let codes: Vec<_> = (0..10)
+            .map(|i| Frame::new(std::array::from_fn(|j| 16 * i + j as u8)).unwrap())
+            .collect();
+        let mut cpu = Cpu::default();
+        use brain_core::sequence::delay::wave::{Path, Wave};
+        let mut oracle = Wave::default();
+        let mut devices = [Kernel::Live, Kernel::SplitBits].map(|k| Live::build(k).unwrap());
+        let (mut full, mut checked) = (0, 0);
+
+        // The first two lessons force a collision. Later lessons vary
+        // gaps, suppression, repetitions and the number of queries.
+        let mut mixed = false;
+        for i in 0..96 {
+            let next = |i: usize| Some(codes[i]);
+            let quiet = i % 3 == 2;
+            let line = match i {
+                0 => vec![next(0), None, next(4)],
+                1 => vec![next(1), next(5)],
+                _ => (0..rng.gen_range(3..=15))
+                    .map(|_| {
+                        if rng.gen_bool(0.45) {
+                            None
+                        } else {
+                            next(rng.gen_range(0..codes.len()))
+                        }
+                    })
+                    .collect(),
+            };
+            cpu.teach(&line, quiet).unwrap();
+            if quiet {
+                oracle.teach_with_silence(&line);
+            } else {
+                oracle.teach(&line);
+            }
+            for device in &mut devices {
+                device.observe(&line, quiet).unwrap();
+                assert_eq!(
+                    device.audit().unwrap(),
+                    (cpu.weights().as_flattened(), cpu.motor().as_flattened())
+                );
+            }
+            // Check each stream separately. An overloaded read-only
+            // query must not contaminate or suppress another trial.
+            for _ in 0..(1 + i % 5) {
+                let mut x = [SILENT; 55];
+                let mut y = [SILENT; 55];
+                x[0] = Volley::from(codes[0]).bits();
+                x[1] = Volley::from(codes[1]).bits();
+                for s in &mut x[4..19] {
+                    if rng.gen_bool(0.25) {
+                        *s = Volley::from(codes[rng.gen_range(0..codes.len())]).bits();
+                    }
+                }
+                let mut wave = oracle.start(Path::Intact);
+                let reference = x.map(|s| wave.tick(Volley::from_bits(s).unwrap().frame()).bits());
+                let work = cpu.run(&x, &mut y);
+                if work.is_ok() {
+                    assert_eq!(y, reference);
+                    checked += 1;
+                    mixed |= y
+                        .iter()
+                        .any(|v| v.iter().map(|w| w.count_ones()).sum::<u32>() > 20);
+                } else {
+                    assert_eq!(work, Err("Arrival queue full"));
+                    full += 1;
+                }
+                for gpu in &devices {
+                    let actual = gpu.batch(1, x.len()).unwrap().run(&x);
+                    match work {
+                        Ok(expected) => {
+                            let (output, counts) = actual.unwrap();
+                            assert_eq!(output, reference);
+                            assert_eq!(counts, [expected]);
+                        }
+                        Err(_) => assert!(
+                            matches!(actual,Err(BrainError::Gpu(ref msg)) if msg=="Arrival queue full")
+                        ),
+                    }
+                }
+            }
+        }
+        eprintln!("Irregular streams: {checked} completed and {full} queue overflows");
+        assert!(mixed);
+        assert_eq!(checked + full, 286);
+    }
 }
