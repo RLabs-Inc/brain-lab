@@ -108,9 +108,12 @@ For CPU only, build with `--no-default-features`, use `--backend live` and skip 
 
 A [hardware study on the M1 Max](docs/metal-hardware.md) measured the teaching and inference passes separately. One GPU update took 9 µs and generating the next reply took 208 µs. On a separate frozen circuit, keeping recent spike history in 32 parallel lanes reduced the GPU response time from 509 to 346 µs. A CPU thread took 3 µs. Eight CPU workers also beat the best GPU batch time. The new representation currently fits 32 distinct source patterns.
 
+The [follow-up experiment](docs/metal-grouping.md) distributes only the active connections across lanes. On a constructed circuit with 16 short lists, pooling cut GPU time from 4.92 to 1.08 ms for 512 free ticks. We then gave the CPU the same compact graph. Metal retained a small lead on 240 independent streams of sustained activity. On 240 short prompts from the learned circuit, eight CPU workers finished in 100 µs against 297 µs for packed Metal.
+
 ```sh
 target/release/examples/sequence dispatch --stages --seed 111001
 target/release/examples/sequence hardware --seed 111001
+target/release/examples/sequence hardware --matched --seed 115001
 ```
 
 These commands require Metal. On Apple silicon with the macOS 26 SDK and runtime, [compare the original and Metal 4 command APIs](scripts/check-metal4.sh) using the same shader, buffers and learned connections.
