@@ -88,6 +88,12 @@ enum Command {
         bench: bool,
     },
     #[cfg(all(target_os = "macos", feature = "metal"))]
+    /// Time full and sparse traversal on frozen graphs and controlled bursts
+    Hardware {
+        #[arg(long)]
+        json: bool,
+    },
+    #[cfg(all(target_os = "macos", feature = "metal"))]
     /// Profile Metal scheduling for 1, 16 and 240 queries after each lesson
     Dispatch {
         /// Isolate teaching and inference with Metal stage timestamps
@@ -349,6 +355,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 trials.json,
                 bench,
             )
+        }
+        #[cfg(all(target_os = "macos", feature = "metal"))]
+        Some(Command::Hardware { json }) => {
+            return eval::continuation::propagation::frontier::hardware::run(args.seed, json)
         }
         #[cfg(all(target_os = "macos", feature = "metal"))]
         Some(Command::Dispatch { stages, wide, json }) => {

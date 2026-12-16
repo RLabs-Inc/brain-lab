@@ -3,13 +3,18 @@
 use super::{ordering, paced, teach, Frame, Path, Volley, Wave, World, TICKS};
 use brain_core::frontier::{channels, Graph, Signal, Work, CHANNELS, SILENT};
 #[cfg(all(target_os = "macos", feature = "metal"))]
-use brain_gpu::frontier::Engine;
+use brain_gpu::frontier::{
+    lanes::{Image, Lanes, Traversal},
+    Engine,
+};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::error::Error;
 
 #[cfg(all(target_os = "macos", feature = "metal"))]
 pub(crate) mod dispatch;
+#[cfg(all(target_os = "macos", feature = "metal"))]
+pub(crate) mod hardware;
 pub(crate) mod live;
 mod timing;
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
@@ -17,16 +22,22 @@ type Result<T> = std::result::Result<T, Box<dyn Error>>;
 struct Backend {
     #[cfg(all(target_os = "macos", feature = "metal"))]
     engine: Engine,
+    #[cfg(all(target_os = "macos", feature = "metal"))]
+    lanes: [Lanes; 2],
 }
 impl Backend {
     fn new() -> Result<Self> {
         #[cfg(all(target_os = "macos", feature = "metal"))]
-        eprintln!("Checking every tick on reference CPU, packet CPU and Metal");
+        eprintln!(
+            "Checking every tick on Wave, CPU and Metal packets, sparse and full SIMD histories"
+        );
         #[cfg(not(all(target_os = "macos", feature = "metal")))]
         eprintln!("Checking reference and packet CPU only");
         Ok(Self {
             #[cfg(all(target_os = "macos", feature = "metal"))]
             engine: Engine::new()?,
+            #[cfg(all(target_os = "macos", feature = "metal"))]
+            lanes: [Lanes::new(Traversal::Sparse)?, Lanes::new(Traversal::Full)?],
         })
     }
 }
@@ -159,6 +170,14 @@ fn verify(w: &World, teacher: usize, mode: Teaching, _backend: &Backend) -> Resu
     let graph = Graph::compile(&cells, &counts)?;
     #[cfg(all(target_os = "macos", feature = "metal"))]
     let resident = _backend.engine.upload(&graph)?;
+    #[cfg(all(target_os = "macos", feature = "metal"))]
+    let histories = {
+        let image = Image::compile(&cells)?;
+        [
+            _backend.lanes[0].upload(&image)?,
+            _backend.lanes[1].upload(&image)?,
+        ]
+    };
     let mut digest = Sha256::new();
     let mut cases = vec![];
     for probe in [Probe::Ordinary, Probe::NewName, Probe::NewCue, Probe::Pause] {
@@ -174,6 +193,22 @@ fn verify(w: &World, teacher: usize, mode: Teaching, _backend: &Backend) -> Resu
             equal("Metal", &spikes, &expected, ticks)?;
             if counts != work {
                 return Err("Metal work counts differ".into());
+            }
+            for (i, model) in histories.iter().enumerate() {
+                let (raw, tally) = model.batch(num, ticks)?.run(&inputs.signals)?;
+                equal(
+                    ["sparse history", "full history"][i],
+                    &raw,
+                    &expected,
+                    ticks,
+                )?;
+                for ((obs, base), x) in tally
+                    .iter()
+                    .zip(&work)
+                    .zip(inputs.signals.chunks_exact(ticks))
+                {
+                    hardware::compare_work(i == 0, obs, base, x, cells.len())?;
+                }
             }
         }
         for &word in trace.iter().flatten() {

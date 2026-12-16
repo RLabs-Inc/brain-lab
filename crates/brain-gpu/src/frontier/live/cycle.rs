@@ -1,6 +1,6 @@
 //! Compare schedules on a single lesson immediately followed by independent
 //! queries. No teacher is visible to the inference encoder.
-use super::super::Buffers;
+use super::super::{elapsed, Buffers};
 pub use super::stages::Spans;
 use super::stages::{Clock, Meter};
 use super::{submit, Frame, Kernel, Live, Result};
@@ -8,8 +8,6 @@ use brain_core::{
     frontier::{Signal, Work},
     BrainError,
 };
-use metal::CommandBufferRef;
-use objc::{runtime::Sel, Message};
 use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,24 +36,6 @@ pub struct Response {
     /// Host recruitment and writing the teaching buffers.
     pub stage: Duration,
     pub submissions: usize,
-}
-
-// metal-rs 0.31 has no command time accessors. MTLCommandBuffer.h
-// declares these two no-argument selectors as returning CFTimeInterval
-// (double, in seconds). Read only on a completed macOS command buffer.
-fn elapsed(cmd: &CommandBufferRef) -> Option<Duration> {
-    // SAFETY: both selectors and their return types match MTLCommandBuffer.
-    // The completed buffer is borrowed for the duration of both calls.
-    let (start, end): (f64, f64) = unsafe {
-        (
-            cmd.send_message(Sel::register("GPUStartTime"), ()).ok()?,
-            cmd.send_message(Sel::register("GPUEndTime"), ()).ok()?,
-        )
-    };
-    if start <= 0. || end < start {
-        return None;
-    }
-    Duration::try_from_secs_f64(end - start).ok()
 }
 
 impl Cycle {

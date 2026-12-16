@@ -1,5 +1,6 @@
 //! One submission per batch, with independent clocks and no host readout
 //! between ticks. Buffers persist between calls to the same batch.
+pub mod lanes;
 pub mod live;
 use crate::{GpuBuffer, GpuDevice};
 use brain_core::{
@@ -11,7 +12,8 @@ use metal::{
     MTLSize,
 };
 
-use std::rc::Rc;
+use objc::{runtime::Sel, Message};
+use std::{rc::Rc, time::Duration};
 
 #[derive(Clone)]
 pub struct Engine {
@@ -86,7 +88,11 @@ impl Engine {
     }
 
     pub fn upload(&self, graph: &Graph) -> Result<Resident> {
-        if std::mem::size_of_val(graph.words()) as u64 > self.gpu.device.max_buffer_length() {
+        self.upload_words(graph.words())
+    }
+
+    fn upload_words(&self, words: &[u32]) -> Result<Resident> {
+        if std::mem::size_of_val(words) as u64 > self.gpu.device.max_buffer_length() {
             return Err(BrainError::InvalidConfig(
                 "Graph exceeds Metal buffer limit".into(),
             ));
@@ -94,7 +100,7 @@ impl Engine {
         Ok(Resident {
             engine: self.clone(),
             motor: None,
-            graph: GpuBuffer::from_slice(&self.gpu.device, graph.words()),
+            graph: GpuBuffer::from_slice(&self.gpu.device, words),
         })
     }
 }
@@ -161,15 +167,50 @@ struct Buffers {
     spill: Option<GpuBuffer<u32>>,
 }
 
+// metal-rs 0.31 has no command time accessors. MTLCommandBuffer.h
+// declares these two no-argument selectors as returning CFTimeInterval
+// (double, in seconds). Read only on a completed macOS command buffer.
+fn elapsed(cmd: &CommandBufferRef) -> Option<Duration> {
+    // SAFETY: both selectors and their return types match MTLCommandBuffer.
+    // The completed buffer is borrowed for the duration of both calls.
+    let (start, end): (f64, f64) = unsafe {
+        (
+            cmd.send_message(Sel::register("GPUStartTime"), ()).ok()?,
+            cmd.send_message(Sel::register("GPUEndTime"), ()).ok()?,
+        )
+    };
+    if start <= 0. || end < start {
+        return None;
+    }
+    Duration::try_from_secs_f64(end - start).ok()
+}
+
+pub struct Measurement {
+    pub trace: Vec<Signal>,
+    pub work: Vec<Work>,
+    pub gpu: Option<Duration>,
+}
+
 impl Batch<'_> {
     pub fn run(&mut self, inputs: &[Signal]) -> Result<(Vec<Signal>, Vec<Work>)> {
+        let output = self.execute(inputs, false)?;
+        Ok((output.trace, output.work))
+    }
+
+    pub fn measure(&mut self, inputs: &[Signal]) -> Result<Measurement> {
+        self.execute(inputs, true)
+    }
+
+    fn execute(&mut self, inputs: &[Signal], time: bool) -> Result<Measurement> {
         self.buffers.write(inputs)?;
         objc::rc::autoreleasepool(|| {
             let cmd = self.resident.engine.gpu.new_command_buffer();
             self.buffers
                 .encode(self.resident, cmd.new_compute_command_encoder());
             submit(&cmd)?;
-            self.buffers.read()
+            let gpu = if time { elapsed(&cmd) } else { None };
+            let (trace, work) = self.buffers.read()?;
+            Ok(Measurement { trace, work, gpu })
         })
     }
 }
