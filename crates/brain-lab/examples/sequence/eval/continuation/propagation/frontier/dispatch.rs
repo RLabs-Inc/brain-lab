@@ -82,16 +82,21 @@ fn reference(cpu: &mut Live, ticks: &[Option<Frame>], input: &[Signal]) -> Resul
     })
 }
 
-fn compare(w: &World, seed: u64, streams: usize, json: bool) -> Result<()> {
-    let schedules = [
-        Schedule::Fresh,
-        Schedule::Reuse,
-        Schedule::Combined,
-        Schedule::SplitBits,
-    ];
+fn compare(w: &World, seed: u64, streams: usize, wide: bool, json: bool) -> Result<()> {
+    let schedules: &[Schedule] = if wide {
+        &[Schedule::SplitBits, Schedule::Wide]
+    } else {
+        &[
+            Schedule::Fresh,
+            Schedule::Reuse,
+            Schedule::Combined,
+            Schedule::SplitBits,
+        ]
+    };
     let mut cpu = Live::default();
     let mut devices = schedules
-        .into_iter()
+        .iter()
+        .copied()
         .map(Cycle::new)
         .collect::<std::result::Result<Vec<_>, _>>()?;
     let count = devices.len() + 1;
@@ -145,10 +150,10 @@ fn compare(w: &World, seed: u64, streams: usize, json: bool) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn run(seed: u64, json: bool) -> Result<()> {
+pub(crate) fn run(seed: u64, wide: bool, json: bool) -> Result<()> {
     let w = ordering::two_cues(seed);
     for streams in [1, 16, w.probes.len()] {
-        compare(&w, seed, streams, json)?;
+        compare(&w, seed, streams, wide, json)?;
     }
     Ok(())
 }

@@ -16,6 +16,7 @@ pub enum Schedule {
     Reuse,
     Combined,
     SplitBits,
+    Wide,
 }
 
 pub struct Cycle {
@@ -54,10 +55,10 @@ fn elapsed(cmd: &CommandBufferRef) -> Option<Duration> {
 
 impl Cycle {
     pub fn new(schedule: Schedule) -> Result<Self> {
-        let kernel = if schedule == Schedule::SplitBits {
-            Kernel::SplitBits
-        } else {
-            Kernel::Live
+        let kernel = match schedule {
+            Schedule::SplitBits => Kernel::SplitBits,
+            Schedule::Wide => Kernel::Wide,
+            _ => Kernel::Live,
         };
         Ok(Self {
             model: Live::build(kernel)?,
@@ -224,6 +225,55 @@ mod tests {
     }
 
     #[test]
+    fn wide_slot_is_still_bounded() {
+        use crate::frontier::WIDE;
+        let mut model = Live::wide().unwrap();
+        let targets =
+            [120, 140, 160].map(|v: u8| Frame::new(std::array::from_fn(|j| v + j as u8)).unwrap());
+        let input = [[u32::MAX; 6], SILENT];
+        let mut batch = [SILENT; 6];
+        let mut sizes = [0; 3];
+        let mut merged = SILENT;
+        for i in 0..=WIDE {
+            let group = i / 100;
+            let x = Frame::new(std::array::from_fn(|j| match j {
+                18 => 18 + (i % 100) as u8,
+                19 => 118 + group as u8,
+                _ => j as u8,
+            }))
+            .unwrap();
+            let y = targets[group];
+            sizes[group] += 1;
+            for (out, word) in batch[2 * group].iter_mut().zip(Volley::from(x).bits()) {
+                *out |= word;
+            }
+            for (out, word) in merged.iter_mut().zip(Volley::from(y).bits()) {
+                *out |= word;
+            }
+            model.observe(&[Some(x), Some(y)], false).unwrap();
+            if i + 1 == WIDE {
+                let (output, counts) = model.batch(1, 2).unwrap().run(&input).unwrap();
+                assert_eq!(output, [SILENT, merged]);
+                assert_eq!(counts[0].packets, WIDE as u64);
+                // Two concurrent streams exceed the local capacity. Check
+                // their disjoint answers and reuse with changed inputs.
+                let mut queries = model.batch(3, 2).unwrap();
+                for rotation in 0..3 {
+                    let (answers, work) = queries.run(&batch).unwrap();
+                    for (j, counters) in work.iter().enumerate() {
+                        let source = (j + rotation) % targets.len();
+                        assert_eq!(answers[2 * j + 1], Volley::from(targets[source]).bits());
+                        assert_eq!(counters.packets, sizes[source]);
+                    }
+                    batch.rotate_left(2);
+                }
+            }
+        }
+        let extra = model.batch(1, 2).unwrap().run(&input);
+        assert!(matches!(extra,Err(BrainError::Gpu(ref msg)) if msg=="Arrival queue full"));
+    }
+
+    #[test]
     fn irregular_streams_with_collisions_match_after_every_update() {
         use rand::{rngs::StdRng, Rng, SeedableRng};
         let mut rng = StdRng::seed_from_u64(31);
@@ -234,6 +284,7 @@ mod tests {
         use brain_core::sequence::delay::wave::{Path, Wave};
         let mut oracle = Wave::default();
         let mut devices = [Kernel::Live, Kernel::SplitBits].map(|k| Live::build(k).unwrap());
+        let mut wide = Live::wide().unwrap();
         let (mut full, mut checked) = (0, 0);
 
         // The first two lessons force a collision. Later lessons vary
@@ -261,7 +312,7 @@ mod tests {
             } else {
                 oracle.teach(&line);
             }
-            for device in &mut devices {
+            for device in devices.iter_mut().chain([&mut wide]) {
                 device.observe(&line, quiet).unwrap();
                 assert_eq!(
                     device.audit().unwrap(),
@@ -282,6 +333,8 @@ mod tests {
                 }
                 let mut wave = oracle.start(Path::Intact);
                 let reference = x.map(|s| wave.tick(Volley::from_bits(s).unwrap().frame()).bits());
+                let (wide_out, wide_work) = wide.batch(1, x.len()).unwrap().run(&x).unwrap();
+                assert_eq!(wide_out, reference);
                 let work = cpu.run(&x, &mut y);
                 if work.is_ok() {
                     assert_eq!(y, reference);
@@ -300,6 +353,7 @@ mod tests {
                             let (output, counts) = actual.unwrap();
                             assert_eq!(output, reference);
                             assert_eq!(counts, [expected]);
+                            assert_eq!(wide_work, counts);
                         }
                         Err(_) => assert!(
                             matches!(actual,Err(BrainError::Gpu(ref msg)) if msg=="Arrival queue full")
@@ -310,6 +364,6 @@ mod tests {
         }
         eprintln!("Irregular streams: {checked} completed and {full} queue overflows");
         assert!(mixed);
-        assert_eq!(checked + full, 286);
+        assert_eq!((checked, full), (278, 8));
     }
 }

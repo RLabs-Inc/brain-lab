@@ -1,6 +1,16 @@
 #include <metal_stdlib>
 using namespace metal;
 
+// Local arrivals use the same wheel on both builds. The optional extra
+// storage is disjoint per stream and read only up to the published count.
+#if SPILL > 0
+#define ARRIVAL(i) ((i) < CAP ? due[i] : extra[now*SPILL + ((i)-CAP)])
+#define WHEEL_MEMORY (mem_flags::mem_threadgroup | mem_flags::mem_device)
+#else
+#define ARRIVAL(i) due[i]
+#define WHEEL_MEMORY mem_flags::mem_threadgroup
+#endif
+
 // One SIMD group per query. Packed graph addresses count uints. No random
 // tie breaking: combine every maximal projection across the entire group.
 kernel void frontier(device const uint *g [[buffer(0)]],
@@ -11,9 +21,15 @@ kernel void frontier(device const uint *g [[buffer(0)]],
 #ifdef LIVE_ROWS
                      device const uint *motor [[buffer(5)]],
 #endif
+#if SPILL > 0
+                     device uint *overflowSlots [[buffer(6)]],
+#endif
                      uint stream [[threadgroup_position_in_grid]],
                      uint lane [[thread_index_in_threadgroup]],
                      uint width [[threads_per_simdgroup]]) {
+#if SPILL > 0
+    device uint *extra = overflowSlots + stream*DELAYS*SPILL;
+#endif
     threadgroup uint wheel[DELAYS * CAP];
     threadgroup atomic_uint sizes[DELAYS];
     for (uint i = lane; i < DELAYS; i += width)
@@ -21,7 +37,7 @@ kernel void frontier(device const uint *g [[buffer(0)]],
     uint candidates = 0, packets = 0, visits = 0;
     bool overflow = false;
     for (uint tick = 0; tick < ticks; ++tick) {
-        threadgroup_barrier(mem_flags::mem_threadgroup);
+        threadgroup_barrier(WHEEL_MEMORY);
         uint now = tick % DELAYS;
         uint base = 6 * (stream * ticks + tick);
         uint stimulus[6], output[6] = {};
@@ -35,7 +51,7 @@ kernel void frontier(device const uint *g [[buffer(0)]],
         if (!clamped && n) {
             threadgroup uint *due = wheel + now * CAP;
             for (uint i = 0; i < n; ++i) {
-                uint p = due[i], first = g[p+1], count = g[p+2];
+                uint p = ARRIVAL(i), first = g[p+1], count = g[p+2];
                 for (uint k = lane; k < count; k += width) {
                     ++visits;
 #ifdef LIVE_ROWS
@@ -48,7 +64,7 @@ kernel void frontier(device const uint *g [[buffer(0)]],
                     uint partner = g[edge];
                     bool fires = partner == 0;
                     for (uint m = 0; !fires && m < n; ++m)
-                        fires = due[m] == partner;
+                        fires = ARRIVAL(m) == partner;
                     if (!fires) continue;
                     uint strength = projection[0];
                     if (strength >= best) {
@@ -63,7 +79,7 @@ kernel void frontier(device const uint *g [[buffer(0)]],
                 output[j] = simd_or(best == top ? output[j] : 0u);
         }
         // Consume before refilling, including paths exactly one wheel long.
-        threadgroup_barrier(mem_flags::mem_threadgroup);
+        threadgroup_barrier(WHEEL_MEMORY);
         if (lane == 0) {
             atomic_store_explicit(&sizes[now], 0u, memory_order_relaxed);
             for (uint j = 0; j < 6; ++j) trace[base+j] = output[j];
@@ -99,8 +115,11 @@ kernel void frontier(device const uint *g [[buffer(0)]],
 #endif
                         uint slot = (now + g[p]) % DELAYS;
                         uint dst = atomic_fetch_add_explicit(&sizes[slot], 1u, memory_order_relaxed);
-                        if (dst >= CAP) overflow = true;
-                        else wheel[slot*CAP+dst] = p;
+                        if (dst < CAP) wheel[slot*CAP+dst] = p;
+#if SPILL > 0
+                        else if (dst < CAP + SPILL) extra[slot*SPILL + (dst-CAP)] = p;
+#endif
+                        else overflow = true;
                         ++packets;
                     }
                 }

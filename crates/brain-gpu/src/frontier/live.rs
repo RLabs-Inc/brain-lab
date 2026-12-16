@@ -69,6 +69,12 @@ impl Live {
         Self::build(Kernel::Live)
     }
 
+    /// Explicitly reserve 256 packets per arrival slot. Uses the split-bit
+    /// lane mapping. No automatic retries after a failed query.
+    pub fn wide() -> Result<Self> {
+        Self::build(Kernel::Wide)
+    }
+
     fn build(kernel: Kernel) -> Result<Self> {
         let engine = Engine::build(kernel)?;
         let teach = engine.gpu.get_pipeline("teach")?;

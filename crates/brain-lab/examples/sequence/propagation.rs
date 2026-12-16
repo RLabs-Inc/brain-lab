@@ -114,6 +114,9 @@ pub enum Backend {
     /// Update the signed weights and run the resulting circuit on Metal
     MetalLive,
     #[cfg(all(target_os = "macos", feature = "metal"))]
+    /// Use split-bit Metal with 256 arrival slots per tick instead of 64
+    MetalWide,
+    #[cfg(all(target_os = "macos", feature = "metal"))]
     Metal,
 }
 
@@ -151,6 +154,10 @@ impl Session {
             #[cfg(all(target_os = "macos", feature = "metal"))]
             Backend::MetalLive => Cache::MetalLive(Box::new(
                 brain_gpu::frontier::live::Live::new().map_err(io::Error::other)?,
+            )),
+            #[cfg(all(target_os = "macos", feature = "metal"))]
+            Backend::MetalWide => Cache::MetalLive(Box::new(
+                brain_gpu::frontier::live::Live::wide().map_err(io::Error::other)?,
             )),
             #[cfg(all(target_os = "macos", feature = "metal"))]
             Backend::Metal => Cache::Metal(Engine::new().map_err(io::Error::other)?, None),
@@ -286,6 +293,8 @@ mod tests {
             Backend::Live,
             #[cfg(all(target_os = "macos", feature = "metal"))]
             Backend::MetalLive,
+            #[cfg(all(target_os = "macos", feature = "metal"))]
+            Backend::MetalWide,
             #[cfg(all(target_os = "macos", feature = "metal"))]
             Backend::Metal,
         ] {

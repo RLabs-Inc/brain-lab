@@ -14,12 +14,16 @@ use std::rc::Rc;
 pub struct Engine {
     gpu: Rc<GpuDevice>,
     pipeline: Rc<ComputePipelineState>,
+    spill: usize,
 }
+
+const WIDE: usize = 256;
 
 enum Kernel {
     Frozen,
     Live,
     SplitBits,
+    Wide,
 }
 
 impl Engine {
@@ -29,8 +33,20 @@ impl Engine {
 
     fn build(kernel: Kernel) -> Result<Self> {
         let mut gpu = GpuDevice::new_quiet()?;
+        let split = matches!(kernel, Kernel::SplitBits | Kernel::Wide);
+        let spill = if matches!(kernel, Kernel::Wide) {
+            WIDE - CAP
+        } else {
+            0
+        };
+        let available = gpu.device.max_threadgroup_memory_length();
+        if (4 * DELAYS * (CAP + 1)) as u64 > available {
+            return Err(BrainError::Gpu(
+                "Timing wheel exceeds threadgroup memory".into(),
+            ));
+        }
         let src = format!(
-            "#define DELAYS {DELAYS}u\n#define CAP {CAP}u\n{}",
+            "#define DELAYS {DELAYS}u\n#define CAP {CAP}u\n#define SPILL {spill}u\n{}",
             include_str!("../shaders/frontier.metal")
         );
         let src = if matches!(kernel, Kernel::Frozen) {
@@ -41,14 +57,20 @@ impl Engine {
                 include_str!("../shaders/teach.metal")
             )
         };
-        let src = if matches!(kernel, Kernel::SplitBits) {
+        let src = if split {
             format!("#define SPLIT_BITS 1\n{src}")
         } else {
             src
         };
         gpu.load_shaders(&src)?;
         let pipeline = gpu.get_pipeline("frontier")?;
-        if matches!(kernel, Kernel::SplitBits) && pipeline.thread_execution_width() != 32 {
+        let required = pipeline.static_threadgroup_memory_length();
+        if required > available {
+            return Err(BrainError::Gpu(format!(
+                "Kernel needs {required} bytes per threadgroup, device allows {available}"
+            )));
+        }
+        if split && pipeline.thread_execution_width() != 32 {
             return Err(BrainError::Gpu(
                 "Bit distribution requires 32 SIMD lanes".into(),
             ));
@@ -56,6 +78,7 @@ impl Engine {
         Ok(Self {
             gpu: Rc::new(gpu),
             pipeline: Rc::new(pipeline),
+            spill,
         })
     }
 
@@ -96,15 +119,20 @@ impl Resident {
             input: GpuBuffer::new(dev, len),
             output: GpuBuffer::new(dev, len),
             stats: GpuBuffer::new(dev, streams),
+            spill: (self.engine.spill != 0)
+                .then(|| GpuBuffer::new(dev, streams * DELAYS * self.engine.spill)),
         })
     }
 
     fn check_size(&self, streams: usize, ticks: usize) -> Result<()> {
         let dev = &self.engine.gpu.device;
         let len = streams.saturating_mul(ticks);
+        let spill = streams.saturating_mul(DELAYS * self.engine.spill);
         // Each directory, packet and edge can be visited at most once per
         // tick. Bound shader counters and byte addressing before dispatch.
         if len == 0
+            || spill > u32::MAX as usize
+            || spill as u64 * 4 > dev.max_buffer_length()
             || len > u32::MAX as usize / 6
             || ticks.saturating_mul(self.graph.count) > u32::MAX as usize
             || len as u64 * std::mem::size_of::<Signal>() as u64 > dev.max_buffer_length()
@@ -127,6 +155,7 @@ struct Buffers {
     input: GpuBuffer<Signal>,
     output: GpuBuffer<Signal>,
     stats: GpuBuffer<[u32; 4]>,
+    spill: Option<GpuBuffer<u32>>,
 }
 
 impl Batch<'_> {
@@ -178,6 +207,9 @@ impl Buffers {
         }
         if let Some(motor) = &resident.motor {
             encoder.set_buffer(5, Some(&motor.buffer), 0);
+        }
+        if let Some(spill) = &self.spill {
+            encoder.set_buffer(6, Some(&spill.buffer), 0);
         }
         encoder.set_bytes(4, 4, (&self.ticks as *const u32).cast());
         encoder.dispatch_thread_groups(
