@@ -9,35 +9,120 @@ use brain_gpu::frontier::{Measurement, Resident};
 use serde_json::json;
 use std::{hint::black_box, time::Instant};
 
-pub(super) fn compare_work(
-    sparse: bool,
-    obs: &Work,
-    base: &Work,
-    x: &[Signal],
-    edges: usize,
-) -> Result<()> {
-    let visits = if sparse {
-        base.visits
-    } else {
-        (x.iter().filter(|s| **s == SILENT).count() * edges) as u64
-    };
-    if obs.packets != base.packets || obs.visits != visits {
-        return Err(format!(
-            "Unexpected packet/edge count {obs:?}, expected {} and {visits}",
-            base.packets
-        )
-        .into());
+// Independent diagnostic. Replay observed CPU spikes through an uncompressed
+// map of contact counts. Never pass this schedule to a model or shader.
+#[derive(Default)]
+pub(super) struct Ledger {
+    peak: usize,
+    scans: usize,
+    checks: u64,
+    packets: u64,
+    visits: [u64; 3],
+}
+
+impl Ledger {
+    pub(super) fn check(&self, i: usize, work: &Work) -> Result<()> {
+        if (work.candidates, work.packets, work.visits)
+            != (self.checks, self.packets, self.visits[i])
+        {
+            return Err(format!(
+                "Bad work count {work:?}, expected {} checks, {} packets and {} visits",
+                self.checks, self.packets, self.visits[i]
+            )
+            .into());
+        }
+        Ok(())
     }
-    Ok(())
+}
+
+pub(super) fn ledger(
+    cells: &[Cell],
+    x: &[Signal],
+    y: &[Signal],
+    ticks: usize,
+    work: &[Work],
+) -> Result<Vec<Ledger>> {
+    use std::collections::{BTreeMap, BTreeSet};
+    let mut contacts = BTreeMap::<Input, u64>::new();
+    for c in cells {
+        *contacts.entry(c.source).or_default() += 1;
+        if let Some(b) = c.partner {
+            contacts.entry(b).or_default();
+        }
+    }
+    let masks = contacts
+        .keys()
+        .map(|t| t.signal)
+        .collect::<BTreeSet<_>>()
+        .len();
+    let mut rows = vec![];
+    for ((input, output), cpu) in x.chunks_exact(ticks).zip(y.chunks_exact(ticks)).zip(work) {
+        let mut row = Ledger {
+            checks: (ticks * masks) as u64,
+            ..Default::default()
+        };
+        let mut due = vec![(0usize, 0usize, 0u64); ticks + brain_core::frontier::DELAYS];
+        for (t, (&stimulus, &motor)) in input.iter().zip(output).enumerate() {
+            if stimulus == SILENT {
+                let (_, lists, edges) = due[t];
+                let scan = 2 * lists >= cells.len().div_ceil(32);
+                row.scans += usize::from(scan);
+                row.visits[0] += edges;
+                row.visits[1] += cells.len() as u64;
+                row.visits[2] += if scan { cells.len() as u64 } else { edges };
+            }
+            let spikes = if stimulus == SILENT { motor } else { stimulus };
+            if spikes == SILENT {
+                continue;
+            }
+            for (tap, &n) in &contacts {
+                if tap
+                    .signal
+                    .iter()
+                    .zip(spikes)
+                    .all(|(&need, have)| need & have == need)
+                {
+                    let slot = &mut due[t + tap.delay as usize];
+                    slot.0 += 1;
+                    slot.1 += usize::from(n != 0);
+                    slot.2 += n;
+                    row.packets += 1;
+                    row.peak = row.peak.max(slot.0);
+                }
+            }
+        }
+        if row.packets != cpu.packets || row.visits[0] != cpu.visits {
+            return Err("Diagnostic and packet scheduler disagree".into());
+        }
+        rows.push(row);
+    }
+    Ok(rows)
+}
+
+fn cpu(
+    graph: &Graph,
+    x: &[Signal],
+    ticks: usize,
+) -> std::result::Result<Measurement, &'static str> {
+    let mut trace = vec![SILENT; x.len()];
+    let mut work = Vec::with_capacity(x.len() / ticks);
+    for (input, out) in x.chunks_exact(ticks).zip(trace.chunks_exact_mut(ticks)) {
+        work.push(graph.run(input, out)?);
+    }
+    Ok(Measurement {
+        trace,
+        work,
+        gpu: None,
+    })
 }
 
 struct Setup {
     graph: Graph,
-    devices: [Resident; 3],
-    rows: usize,
+    devices: [Resident; 4],
+    cells: Vec<Cell>,
     sizes: [usize; 2],
     packing: [u128; 2],
-    upload: [u128; 3],
+    upload: [u128; 4],
 }
 
 impl Setup {
@@ -57,91 +142,115 @@ impl Setup {
         let second = start.elapsed().as_nanos();
         let start = Instant::now();
         let dense = backend.lanes[1].upload(&image)?;
-        let upload = [first, second, start.elapsed().as_nanos()];
+        let third = start.elapsed().as_nanos();
+        let start = Instant::now();
+        let adaptive = backend.lanes[2].upload(&image)?;
+        let upload = [first, second, third, start.elapsed().as_nanos()];
         Ok(Self {
             graph,
-            devices: [device, sparse, dense],
-            rows: cells.len(),
+            devices: [device, sparse, dense, adaptive],
+            cells: cells.to_vec(),
             sizes,
             packing,
             upload,
         })
     }
 
-    fn cpu(&self, x: &[Signal], ticks: usize) -> Result<Measurement> {
-        let mut trace = vec![SILENT; x.len()];
-        let mut work = Vec::with_capacity(x.len() / ticks);
-        for (stimulus, out) in x.chunks_exact(ticks).zip(trace.chunks_exact_mut(ticks)) {
-            work.push(self.graph.run(stimulus, out)?);
-        }
-        Ok(Measurement {
-            trace,
-            work,
-            gpu: None,
-        })
-    }
-
     fn measure(&self, seed: u64, case: &str, x: &[Signal], ticks: usize, json: bool) -> Result<()> {
-        const NAMES: [&str; 4] = ["cpu", "packets", "sparse", "full"];
+        const NAMES: [&str; 6] = ["cpu", "packets", "sparse", "full", "adaptive", "cpu8"];
         let streams = x.len() / ticks;
         let mut devices = self
             .devices
             .iter()
             .map(|d| d.batch(streams, ticks))
             .collect::<std::result::Result<Vec<_>, _>>()?;
-        let mut wall = [[0u128; 31]; 4];
-        let mut gpu = [[0u128; 31]; 4];
-        let mut scores = [Work::default(); 4];
-        let expected = self.cpu(x, ticks)?;
-        for repeat in 0..36 {
-            for offset in 0..4 {
-                let i = (repeat + offset) % 4;
-                let start = Instant::now();
-                let result = black_box(if i == 0 {
-                    self.cpu(x, ticks)?
-                } else {
-                    devices[i - 1].measure(x)?
-                });
-                let elapsed = start.elapsed().as_nanos();
-                equal(NAMES[i], &result.trace, &expected.trace, ticks)?;
-                if i <= 1 && result.work != expected.work {
-                    return Err("Packet counts differ".into());
+        let mut wall = [[0u128; 31]; 6];
+        let mut gpu = [[0u128; 31]; 6];
+        let mut scores = [Work::default(); 6];
+        let expected = cpu(&self.graph, x, ticks)?;
+        let counts = ledger(&self.cells, x, &expected.trace, ticks, &expected.work)?;
+        let peak = counts.iter().map(|r| r.peak).max().unwrap();
+        let scans = counts.iter().map(|r| r.scans).sum::<usize>();
+        let methods = if streams == 240 { 6 } else { 5 };
+        let graph = &self.graph;
+
+        std::thread::scope(|scope| -> Result<()> {
+            let mut workers = vec![];
+            if methods == 6 {
+                for slice in x.chunks_exact(x.len() / 8) {
+                    let (start, requests) = std::sync::mpsc::sync_channel::<()>(1);
+                    let (done, results) = std::sync::mpsc::sync_channel(1);
+                    scope.spawn(move || {
+                        while requests.recv().is_ok() {
+                            if done.send(cpu(graph, slice, ticks)).is_err() {
+                                break;
+                            }
+                        }
+                    });
+                    workers.push((start, results));
                 }
-                if i >= 2 {
-                    for ((obs, base), input) in result
-                        .work
-                        .iter()
-                        .zip(&expected.work)
-                        .zip(x.chunks_exact(ticks))
-                    {
-                        compare_work(i == 2, obs, base, input, self.rows)?;
+            }
+            for repeat in 0..36 {
+                for offset in 0..methods {
+                    let i = (repeat + offset) % methods;
+                    let start = Instant::now();
+                    let result = black_box(match i {
+                        0 => cpu(graph, x, ticks)?,
+                        5 => {
+                            for (tx, _) in &workers {
+                                tx.send(())?;
+                            }
+                            let mut trace = Vec::with_capacity(x.len());
+                            let mut work = Vec::with_capacity(streams);
+                            for (_, rx) in &workers {
+                                let part = rx.recv()??;
+                                trace.extend(part.trace);
+                                work.extend(part.work);
+                            }
+                            Measurement {
+                                trace,
+                                work,
+                                gpu: None,
+                            }
+                        }
+                        _ => devices[i - 1].measure(x)?,
+                    });
+                    let elapsed = start.elapsed().as_nanos();
+                    equal(NAMES[i], &result.trace, &expected.trace, ticks)?;
+                    if (2..=4).contains(&i) {
+                        for (row, obs) in counts.iter().zip(&result.work) {
+                            row.check(i - 2, obs)?;
+                        }
+                    } else if result.work != expected.work {
+                        return Err("Packet counts differ".into());
                     }
-                }
-                scores[i] = totals(&result.work);
-                if repeat >= 5 {
-                    wall[i][repeat - 5] = elapsed;
-                    if i > 0 {
-                        gpu[i][repeat - 5] =
-                            result.gpu.ok_or("Missing Metal command time")?.as_nanos();
+                    scores[i] = totals(&result.work);
+                    if repeat >= 5 {
+                        wall[i][repeat - 5] = elapsed;
+                        if (1..=4).contains(&i) {
+                            gpu[i][repeat - 5] =
+                                result.gpu.ok_or("Missing Metal command time")?.as_nanos();
+                        }
                     }
                 }
             }
-        }
-        for i in 0..4 {
+            Ok(())
+        })?;
+        for i in 0..methods {
             wall[i].sort_unstable();
             gpu[i].sort_unstable();
-            let index = usize::from(i >= 2);
+            let index = usize::from((2..=4).contains(&i));
             let work = scores[i];
             let mid = wall[i][15];
             let p95 = wall[i][29];
-            let device = (i != 0).then_some(gpu[i][15]);
-            let upload = i.checked_sub(1).map(|j| self.upload[j]);
+            let device = (1..=4).contains(&i).then_some(gpu[i][15]);
+            let upload = i.checked_sub(1).and_then(|j| self.upload.get(j));
             if json {
                 println!(
                     "{}",
                     json!({"seed":seed,"case":case,"streams":streams,"ticks":ticks,
-                    "method":NAMES[i],"rows":self.rows,"bytes":self.sizes[index],"pack_ns":self.packing[index],"upload_ns":upload,
-                    "checks":work.candidates,"packets":work.packets,"visits":work.visits,
+                    "method":NAMES[i],"rows":self.cells.len(),"bytes":self.sizes[index],"pack_ns":self.packing[index],"upload_ns":upload,
+                    "checks":work.candidates,"packets":work.packets,"visits":work.visits,"peak":peak,"adaptive_scans":scans,
                     "wall_ns":mid,"p95_ns":p95,"gpu_ns":device})
                 );
             } else {
@@ -153,7 +262,6 @@ impl Setup {
         Ok(())
     }
 }
-
 // Every source requires a distinct spike in word 0. Motor projections
 // occupy other words so the stimulus alone controls simultaneous activity.
 // Low and high fan-out populations inhabit the very same graph.
@@ -185,7 +293,7 @@ pub(crate) fn run(seed: u64, json: bool) -> Result<()> {
     let (n, activity) = fit(&w, 0, Teaching::Original);
     let query = Stimuli::new(&w, Probe::Ordinary);
     let network = Setup::new(&backend, &n.projections(), &activity)?;
-    let actual = network.cpu(&query.signals, query.ticks)?;
+    let actual = cpu(&network.graph, &query.signals, query.ticks)?;
     equal(
         "CPU",
         &actual.trace,
@@ -218,5 +326,17 @@ pub(crate) fn run(seed: u64, json: bool) -> Result<()> {
         }
         graph.measure(seed, case, &x, x.len(), json)?;
     }
-    Ok(())
+    use rand::{rngs::StdRng, seq::SliceRandom, SeedableRng};
+    let mut rng = StdRng::seed_from_u64(seed);
+    let mut mixed = [SILENT; 64];
+    let mut sizes = std::array::from_fn::<_, 32, _>(|i| i + 1);
+    sizes.shuffle(&mut rng);
+    for (event, count) in mixed.iter_mut().step_by(2).zip(sizes) {
+        let mut ids = std::array::from_fn::<_, 32, _>(|i| i);
+        ids.shuffle(&mut rng);
+        for &bit in &ids[..count] {
+            event[0] |= 1 << bit;
+        }
+    }
+    graph.measure(seed, "mixed", &mixed, mixed.len(), json)
 }

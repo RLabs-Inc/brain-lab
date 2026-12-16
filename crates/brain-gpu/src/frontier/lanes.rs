@@ -15,6 +15,7 @@ const _: () = assert!(DELAYS <= WIDTH);
 pub enum Traversal {
     Sparse,
     Full,
+    Adaptive,
 }
 
 pub struct Lanes(Engine);
@@ -93,7 +94,8 @@ impl Lanes {
     pub fn new(traversal: Traversal) -> Result<Self> {
         let mut gpu = GpuDevice::new_quiet()?;
         let src = format!(
-            "#define SPARSE {}\n#define DELAYS {DELAYS}u\n#define CAP {CAP}u\n{}",
+            "#define ADAPTIVE {}\n#define SPARSE {}\n#define DELAYS {DELAYS}u\n#define CAP {CAP}u\n{}",
+            u8::from(matches!(traversal, Traversal::Adaptive)),
             u8::from(matches!(traversal, Traversal::Sparse)),
             include_str!("../../shaders/lanes.metal")
         );
@@ -156,17 +158,19 @@ mod tests {
         assert_eq!(y[1][0], 6);
         assert_eq!(y[3], mask(3));
         assert_eq!(y[27], mask(4));
-        for method in [Traversal::Sparse, Traversal::Full] {
+        for method in [Traversal::Sparse, Traversal::Full, Traversal::Adaptive] {
             let device = Lanes::new(method).unwrap();
             let g = device.upload(&Image::compile(&cells).unwrap()).unwrap();
             let (actual, counts) = g.batch(1, x.len()).unwrap().run(&x).unwrap();
             assert_eq!(actual, y);
             assert_eq!(counts[0].packets, work.packets);
-            let visits = match method {
-                Traversal::Full => cells.len() as u64 * 68,
-                Traversal::Sparse => work.visits,
-            };
-            assert_eq!(counts[0].visits, visits);
+            match method {
+                Traversal::Full => assert_eq!(counts[0].visits, cells.len() as u64 * 68),
+                Traversal::Sparse => assert_eq!(counts[0].visits, work.visits),
+                Traversal::Adaptive => assert!(
+                    counts[0].visits > work.visits && counts[0].visits < cells.len() as u64 * 68
+                ),
+            }
             let empty = device.upload(&Image::compile(&[]).unwrap()).unwrap();
             assert_eq!(
                 empty.batch(1, x.len()).unwrap().run(&x).unwrap().0,
@@ -185,7 +189,7 @@ mod tests {
         let graph = Graph::compile(&cells, &[0; 192]).unwrap();
         assert_eq!(graph.run(&x, &mut [SILENT; 3]), Err("Arrival queue full"));
         let image = Image::compile(&cells).unwrap();
-        for method in [Traversal::Sparse, Traversal::Full] {
+        for method in [Traversal::Sparse, Traversal::Full, Traversal::Adaptive] {
             let g = Lanes::new(method).unwrap().upload(&image).unwrap();
             assert!(g.batch(1, 2).unwrap().run(&x[..2]).is_ok());
             assert!(

@@ -23,13 +23,13 @@ struct Backend {
     #[cfg(all(target_os = "macos", feature = "metal"))]
     engine: Engine,
     #[cfg(all(target_os = "macos", feature = "metal"))]
-    lanes: [Lanes; 2],
+    lanes: [Lanes; 3],
 }
 impl Backend {
     fn new() -> Result<Self> {
         #[cfg(all(target_os = "macos", feature = "metal"))]
         eprintln!(
-            "Checking every tick on Wave, CPU and Metal packets, sparse and full SIMD histories"
+            "Checking every tick on Wave, CPU and Metal packets, sparse, full and adaptive SIMD histories"
         );
         #[cfg(not(all(target_os = "macos", feature = "metal")))]
         eprintln!("Checking reference and packet CPU only");
@@ -37,7 +37,11 @@ impl Backend {
             #[cfg(all(target_os = "macos", feature = "metal"))]
             engine: Engine::new()?,
             #[cfg(all(target_os = "macos", feature = "metal"))]
-            lanes: [Lanes::new(Traversal::Sparse)?, Lanes::new(Traversal::Full)?],
+            lanes: [
+                Lanes::new(Traversal::Sparse)?,
+                Lanes::new(Traversal::Full)?,
+                Lanes::new(Traversal::Adaptive)?,
+            ],
         })
     }
 }
@@ -176,6 +180,7 @@ fn verify(w: &World, teacher: usize, mode: Teaching, _backend: &Backend) -> Resu
         [
             _backend.lanes[0].upload(&image)?,
             _backend.lanes[1].upload(&image)?,
+            _backend.lanes[2].upload(&image)?,
         ]
     };
     let mut digest = Sha256::new();
@@ -194,20 +199,17 @@ fn verify(w: &World, teacher: usize, mode: Teaching, _backend: &Backend) -> Resu
             if counts != work {
                 return Err("Metal work counts differ".into());
             }
+            let ledger = hardware::ledger(&cells, &inputs.signals, &expected, ticks, &work)?;
             for (i, model) in histories.iter().enumerate() {
                 let (raw, tally) = model.batch(num, ticks)?.run(&inputs.signals)?;
                 equal(
-                    ["sparse history", "full history"][i],
+                    ["sparse history", "full history", "adaptive history"][i],
                     &raw,
                     &expected,
                     ticks,
                 )?;
-                for ((obs, base), x) in tally
-                    .iter()
-                    .zip(&work)
-                    .zip(inputs.signals.chunks_exact(ticks))
-                {
-                    hardware::compare_work(i == 0, obs, base, x, cells.len())?;
+                for (row, obs) in ledger.iter().zip(&tally) {
+                    row.check(i, obs)?;
                 }
             }
         }

@@ -35,29 +35,32 @@ kernel void lanes(device const uint *g [[buffer(0)]],
             clamp |= stimulus[b] != 0;
         }
         if (!clamp) {
-#if SPARSE
-            // Enumerate only primary contacts due now. Process one list
-            // at a time across all lanes, even if a single source fired.
             uint pending = occupied & history;
-            while (simd_any(pending!=0u)) {
-                uint owner = simd_min(pending ? lane : 32u);
-                uint delay = ctz(simd_shuffle(pending, ushort(owner)));
-                if (owner==lane) pending &= pending-1;
-                uint key = 2*(delay*32+owner);
-                uint start = ranges[key], count = ranges[key+1];
+#if ADAPTIVE
+            // At least one block to enumerate and one to examine each
+            // due list. This cost estimate changes work, never votes.
+            bool scan = 2*simd_sum(popcount(pending)) >= (edges+31)/32;
 #else
-            {
-                uint start = 0, count = edges;
+            const bool scan = !SPARSE;
 #endif
+            bool once = scan;
+            while (once || (!scan && simd_any(pending!=0u))) {
+                once = false;
+                uint start = 0, count = edges;
+                if (!scan) {
+                    uint owner = simd_min(pending ? lane : 32u);
+                    uint delay = ctz(simd_shuffle(pending, ushort(owner)));
+                    if (owner==lane) pending &= pending-1;
+                    uint key = 2*(delay*32+owner);
+                    start = ranges[key];
+                    count = ranges[key+1];
+                }
                 for (uint j=0; j<count; j+=32) {
                     bool valid = j+lane < count;
                     uint i=start + min(j+lane,count-1);
                     uint pair = pairs[i];
                     bool partner = arrived(history, pair>>16);
-#if !SPARSE
-                    bool primary = arrived(history, pair&65535u);
-                    partner &= primary;
-#endif
+                    if (scan) partner &= arrived(history, pair&65535u);
                     visits += uint(valid);
                     if (valid && partner) {
                         device const uint *p = motor + 7*i;
