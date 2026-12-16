@@ -23,8 +23,12 @@ done
 # each world to the published scores and digests as a second check.
 "$sequence" live-check --seed 109001 --seeds 4 --json > "$scratch/live"
 cmp docs/results/live.jsonl "$scratch/live"
+"$sequence" frontier --seed 111001 --seeds 4 --json > "$scratch/lanes"
+cmp docs/results/metal-lanes.jsonl "$scratch/lanes"
 
 # These validate traces, work and weights. Timing is machine-dependent.
 "$sequence" dispatch --seed 110001
 "$sequence" dispatch --wide --seed 110002
+"$sequence" dispatch --stages --seed 111001
+"$sequence" hardware --seed 111001
 echo 'Metal checks passed.'

@@ -41,6 +41,7 @@ def replay_propagation():
     check("ordering", "ordering", 107001, 16)
     check("frontier", "frontier", 108001, 4)
     check("live", "live-check", 109001, 4)
+    check("metal-lanes", "frontier", 111001, 4)
 
 
 def replay_relay():
