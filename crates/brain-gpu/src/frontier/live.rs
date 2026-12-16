@@ -2,6 +2,7 @@
 //! bank. Teaching borrows the entire device model mutably. A batch cannot
 //! outlive its graph or overlap a replacement of its buffers.
 pub mod cycle;
+mod stages;
 use super::{submit, Batch, Engine, Kernel, Resident};
 use crate::GpuBuffer;
 use brain_core::{
@@ -9,7 +10,7 @@ use brain_core::{
     sequence::Frame,
     BrainError, Result,
 };
-use metal::{CommandBufferRef, ComputePipelineState, MTLSize};
+use metal::{ComputeCommandEncoderRef, ComputePipelineState, MTLSize};
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Cost {
@@ -131,7 +132,7 @@ impl Live {
         if cost.update.touched != 0 {
             objc::rc::autoreleasepool(|| {
                 let cmd = self.resident.engine.gpu.new_command_buffer();
-                self.encode(&cmd, cost.update.touched);
+                self.encode(cmd.new_compute_command_encoder(), cost.update.touched);
                 submit(&cmd)
             })?;
         }
@@ -183,9 +184,8 @@ impl Live {
         Ok(cost)
     }
 
-    fn encode(&self, cmd: &CommandBufferRef, touched: usize) {
+    fn encode(&self, enc: &ComputeCommandEncoderRef, touched: usize) {
         let motor = self.resident.motor.as_ref().unwrap();
-        let enc = cmd.new_compute_command_encoder();
         enc.set_compute_pipeline_state(&self.teach);
         enc.set_buffer(0, Some(&self.commands.buffer), 0);
         enc.set_buffer(1, Some(&self.weights.buffer), 0);

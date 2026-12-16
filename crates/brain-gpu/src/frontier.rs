@@ -6,7 +6,10 @@ use brain_core::{
     frontier::{Graph, Signal, Work, CAP, DELAYS},
     BrainError, Result,
 };
-use metal::{CommandBufferRef, ComputePipelineState, MTLCommandBufferStatus, MTLSize};
+use metal::{
+    CommandBufferRef, ComputeCommandEncoderRef, ComputePipelineState, MTLCommandBufferStatus,
+    MTLSize,
+};
 
 use std::rc::Rc;
 
@@ -163,7 +166,8 @@ impl Batch<'_> {
         self.buffers.write(inputs)?;
         objc::rc::autoreleasepool(|| {
             let cmd = self.resident.engine.gpu.new_command_buffer();
-            self.buffers.encode(self.resident, &cmd);
+            self.buffers
+                .encode(self.resident, cmd.new_compute_command_encoder());
             submit(&cmd)?;
             self.buffers.read()
         })
@@ -190,8 +194,7 @@ impl Buffers {
         self.input.write(inputs);
         Ok(())
     }
-    fn encode(&self, resident: &Resident, cmd: &CommandBufferRef) {
-        let encoder = cmd.new_compute_command_encoder();
+    fn encode(&self, resident: &Resident, encoder: &ComputeCommandEncoderRef) {
         let pipeline = &resident.engine.pipeline;
         encoder.set_compute_pipeline_state(pipeline);
         for (i, buf) in [

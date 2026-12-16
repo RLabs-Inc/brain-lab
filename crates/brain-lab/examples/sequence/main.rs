@@ -90,6 +90,9 @@ enum Command {
     #[cfg(all(target_os = "macos", feature = "metal"))]
     /// Profile Metal scheduling for 1, 16 and 240 queries after each lesson
     Dispatch {
+        /// Isolate teaching and inference with Metal stage timestamps
+        #[arg(long, conflicts_with = "wide")]
+        stages: bool,
         /// Compare 64 and 256 simultaneous arrivals using the same split-bit kernel
         #[arg(long)]
         wide: bool,
@@ -348,8 +351,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             )
         }
         #[cfg(all(target_os = "macos", feature = "metal"))]
-        Some(Command::Dispatch { wide, json }) => {
-            return eval::continuation::propagation::frontier::dispatch::run(args.seed, wide, json)
+        Some(Command::Dispatch { stages, wide, json }) => {
+            return eval::continuation::propagation::frontier::dispatch::run(
+                args.seed, stages, wide, json,
+            )
         }
         Some(Command::LiveCheck { trials, bench }) => {
             return eval::continuation::propagation::frontier::live::run(

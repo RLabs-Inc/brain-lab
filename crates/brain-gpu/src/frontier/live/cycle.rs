@@ -1,6 +1,8 @@
 //! Compare schedules on a single lesson immediately followed by independent
 //! queries. No teacher is visible to the inference encoder.
 use super::super::Buffers;
+pub use super::stages::Spans;
+use super::stages::{Clock, Meter};
 use super::{submit, Frame, Kernel, Live, Result};
 use brain_core::{
     frontier::{Signal, Work},
@@ -16,6 +18,7 @@ pub enum Schedule {
     Reuse,
     Combined,
     SplitBits,
+    Sampled,
     Wide,
 }
 
@@ -23,6 +26,7 @@ pub struct Cycle {
     model: Live,
     schedule: Schedule,
     scratch: Option<Buffers>,
+    meter: Option<Meter>,
 }
 
 pub struct Response {
@@ -30,6 +34,7 @@ pub struct Response {
     pub work: Vec<Work>,
     /// Sum of completed buffer spans. None if any timestamp was missing.
     pub gpu: Option<Duration>,
+    pub passes: Option<Spans>,
     /// Host recruitment and writing the teaching buffers.
     pub stage: Duration,
     pub submissions: usize,
@@ -56,12 +61,17 @@ fn elapsed(cmd: &CommandBufferRef) -> Option<Duration> {
 impl Cycle {
     pub fn new(schedule: Schedule) -> Result<Self> {
         let kernel = match schedule {
-            Schedule::SplitBits => Kernel::SplitBits,
+            Schedule::SplitBits | Schedule::Sampled => Kernel::SplitBits,
             Schedule::Wide => Kernel::Wide,
             _ => Kernel::Live,
         };
+        let model = Live::build(kernel)?;
+        let meter = (schedule == Schedule::Sampled)
+            .then(|| Meter::new(&model.resident.engine.gpu.device))
+            .transpose()?;
         Ok(Self {
-            model: Live::build(kernel)?,
+            model,
+            meter,
             schedule,
             scratch: None,
         })
@@ -106,10 +116,17 @@ impl Cycle {
         buffers.write(inputs)?;
         let response = objc::rc::autoreleasepool(|| -> Result<Response> {
             let mut cmd = resident.engine.gpu.new_command_buffer();
+            // Without an update there is no pair of passes to time.
+            let meter = self.meter.as_ref().filter(|_| cost.update.touched != 0);
+            let first = meter.map(|_| Clock::sample(&resident.engine.gpu.device));
             let mut gpu = Some(Duration::ZERO);
             let mut submissions = 1;
             if cost.update.touched != 0 {
-                model.encode(&cmd, cost.update.touched);
+                let enc = match meter {
+                    Some(m) => m.encoder(&cmd, 0)?,
+                    None => cmd.new_compute_command_encoder(),
+                };
+                model.encode(enc, cost.update.touched);
                 if matches!(self.schedule, Schedule::Fresh | Schedule::Reuse) {
                     submit(&cmd)?;
                     gpu = elapsed(&cmd);
@@ -118,14 +135,22 @@ impl Cycle {
                 }
             }
             // Serial encoders on the same queue with tracked Metal buffers.
-            buffers.encode(resident, &cmd);
+            let enc = match meter {
+                Some(m) => m.encoder(&cmd, 2)?,
+                None => cmd.new_compute_command_encoder(),
+            };
+            buffers.encode(resident, enc);
             submit(&cmd)?;
+            let passes = meter
+                .zip(first)
+                .and_then(|(m, start)| m.read(start, Clock::sample(&resident.engine.gpu.device)));
             gpu = gpu.zip(elapsed(&cmd)).map(|(a, b)| a + b);
             let (trace, work) = buffers.read()?;
             Ok(Response {
                 trace,
                 work,
                 gpu,
+                passes,
                 stage,
                 submissions,
             })
