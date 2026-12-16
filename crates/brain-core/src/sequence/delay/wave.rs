@@ -82,6 +82,9 @@ struct Detector {
 #[derive(Default)]
 pub struct Wave {
     ids: BTreeMap<Contacts, usize>,
+    // Before any active target, every motor synapse has the same value.
+    // Store that common offset until the detector can have a projection.
+    quiet_only: BTreeMap<Contacts, i32>,
     assemblies: BTreeMap<Frame, Assembly>,
     cells: Vec<Detector>,
 }
@@ -91,7 +94,16 @@ impl Wave {
         self.cells.len()
     }
 
-    fn reinforce(&mut self, contacts: Contacts, target: Frame) {
+    pub fn quiet_only(&self) -> usize {
+        self.quiet_only.len()
+    }
+
+    fn reinforce(&mut self, contacts: Contacts, target: Option<Frame>) {
+        if target.is_none() && !self.ids.contains_key(&contacts) {
+            let offset = self.quiet_only.entry(contacts).or_default();
+            *offset = offset.saturating_sub(1);
+            return;
+        }
         let id = *self.ids.entry(contacts).or_insert_with(|| {
             let id = self.cells.len();
             for tap in [Some(contacts.0), contacts.1].into_iter().flatten() {
@@ -106,21 +118,39 @@ impl Wave {
             }
             self.cells.push(Detector {
                 threshold: 1 + u8::from(contacts.1.is_some()),
-                weights: Axons([0; CHANNELS]),
+                weights: Axons([self.quiet_only.remove(&contacts).unwrap_or(0); CHANNELS]),
                 projection: None,
             });
             id
         });
         let cell = &mut self.cells[id];
-        cell.weights.reinforce(target);
+        if let Some(frame) = target {
+            cell.weights.reinforce(frame);
+        } else {
+            for weight in &mut cell.weights.0 {
+                *weight = weight.saturating_sub(1);
+            }
+        }
         cell.projection = cell.weights.response().map(|(s, f)| (s, Axon::connect(f)));
     }
 
     /// Teacher clamps one episode, one tick at a time. Only earlier actual
     /// volleys can recruit detectors. A blank advances time without a write.
     pub fn teach(&mut self, ticks: &[Option<Frame>]) {
-        for (i, &next) in ticks.iter().enumerate() {
-            let Some(target) = next else { continue };
+        self.learn(ticks, false)
+    }
+
+    /// In this variant a teacher's blank tick depresses all efferents of
+    /// active detectors. There is no distinction between gaps and endings.
+    pub fn teach_with_silence(&mut self, ticks: &[Option<Frame>]) {
+        self.learn(ticks, true)
+    }
+
+    fn learn(&mut self, ticks: &[Option<Frame>], silence: bool) {
+        for (i, &target) in ticks.iter().enumerate() {
+            if target.is_none() && !silence {
+                continue;
+            }
             let taps = ticks[..i]
                 .iter()
                 .rev()
@@ -220,6 +250,29 @@ mod tests {
     use super::*;
     fn code(start: u8) -> Frame {
         Frame::new(std::array::from_fn(|i| start + i as u8)).unwrap()
+    }
+
+    #[test]
+    fn quiet_supervision_can_precede_or_follow_positive_evidence() {
+        let [a, b] = [0, 25].map(code);
+        for reverse in [true, false] {
+            let mut n = Wave::default();
+            let mut lessons = [[Some(a), None], [Some(a), Some(b)]];
+            if reverse {
+                lessons.reverse();
+            }
+            for line in lessons {
+                n.teach_with_silence(&line);
+            }
+            assert_eq!((n.recruited(), n.quiet_only()), (1, 0));
+            let mut r = n.start(Path::Intact);
+            r.tick(Some(a));
+            assert_eq!(r.tick(None).count(), 0);
+            n.teach_with_silence(&[Some(a), Some(b)]);
+            let mut r = n.start(Path::Intact);
+            r.tick(Some(a));
+            assert_eq!(r.tick(None).frame(), Some(b));
+        }
     }
 
     #[test]

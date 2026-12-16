@@ -1,6 +1,6 @@
 //! Stimulus schedule and observation window shared by the console and evaluator.
 use super::Frame;
-use brain_core::sequence::delay::wave::{Path, Volley, Wave};
+use brain_core::sequence::delay::wave::{Path, Volley, Wave, DELAYS};
 use std::{
     collections::BTreeMap,
     io::{self, Write},
@@ -17,6 +17,16 @@ pub fn paced(events: &[Frame]) -> Vec<Option<Frame>> {
         ticks.push(Some(event));
     }
     ticks
+}
+
+pub fn teach(n: &mut Wave, events: &[Frame], quiet: bool) {
+    let mut ticks = paced(events);
+    if quiet {
+        ticks.resize(ticks.len() + DELAYS, None);
+        n.teach_with_silence(&ticks);
+    } else {
+        n.teach(&ticks);
+    }
 }
 
 pub struct Trace {
@@ -43,6 +53,9 @@ pub fn display(
 ) -> io::Result<()> {
     if trace.premature {
         write!(out, "[fired during prompt] ")?;
+    }
+    if trace.output.iter().all(|v| v.count() == 0) {
+        write!(out, "[silent] ")?;
     }
     for (i, volley) in trace.output.into_iter().enumerate() {
         if volley.count() == 0 {

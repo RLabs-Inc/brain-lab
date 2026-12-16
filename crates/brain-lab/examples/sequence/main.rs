@@ -58,9 +58,16 @@ enum Command {
     Wave {
         #[arg(long, value_enum, default_value_t=propagation::Wiring::Intact)]
         path: propagation::Wiring,
+        /// Teach silence in gaps and for 24 ticks after every lesson
+        #[arg(long)]
+        quiet: bool,
     },
     /// Compare autonomous propagation, cut pathways and a whole-symbol baseline
     Propagation(Trials),
+    /// Compare observed quiet ticks with ignoring gaps and trailing silence
+    Quiet(Trials),
+    /// Can a returning volley determine the order of two names?
+    Ordering(Trials),
     /// Practice a shifted sentence form on old names and test new ones
     Practice(Trials),
     /// Change sentence length and measure transfer between learned forms
@@ -255,6 +262,7 @@ impl Session {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    use eval::continuation::propagation::{run as compare, Study};
     let args = Args::parse();
     let listen = matches!(args.command, Some(Command::Listen));
     let memory = match args.command {
@@ -280,14 +288,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 speak::Predictor::Relay(if pairs { model.with_pairs() } else { model }),
             );
         }
-        Some(Command::Wave { path }) => {
+        Some(Command::Wave { path, quiet }) => {
             return speak::run(
                 args.seed,
-                speak::Predictor::Wave(Default::default(), path.into()),
+                speak::Engine::Wave(Default::default(), path.into(), quiet),
             )
         }
         Some(Command::Propagation(Trials { seeds, json })) => {
-            return eval::continuation::propagation::run(args.seed, seeds, json)
+            return compare(args.seed, seeds, json, Study::Propagation)
+        }
+        Some(Command::Quiet(Trials { seeds, json })) => {
+            return compare(args.seed, seeds, json, Study::Quiet)
+        }
+        Some(Command::Ordering(Trials { seeds, json })) => {
+            return compare(args.seed, seeds, json, Study::Ordering)
         }
         Some(Command::Practice(Trials { seeds, json })) => {
             return eval::continuation::relay::forms::practice::run(args.seed, seeds, json)

@@ -279,6 +279,7 @@ mod tests {
             .chain(97001..=97016)
             .chain(98001..=98016)
             .chain(105001..=105016)
+            .chain(106001..=106016)
         {
             let w = World::new(seed);
             assert_eq!((w.lessons.len(), w.probes.len()), (288, 240));

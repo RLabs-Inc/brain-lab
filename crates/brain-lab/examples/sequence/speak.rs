@@ -72,7 +72,23 @@ impl From<Gate> for Support {
 pub(super) enum Predictor {
     Delay(DelayCircuit, Support),
     Relay(Relay),
-    Wave(Wave, Path),
+}
+
+pub(super) enum Engine {
+    Event(Predictor),
+    Wave(Wave, Path, bool),
+}
+
+impl Default for Engine {
+    fn default() -> Self {
+        Self::Event(Predictor::default())
+    }
+}
+
+impl From<Predictor> for Engine {
+    fn from(value: Predictor) -> Self {
+        Self::Event(value)
+    }
 }
 
 impl Default for Predictor {
@@ -85,21 +101,18 @@ impl Predictor {
     fn predict(&self, prior: &[Frame]) -> Option<Frame> {
         match self {
             Self::Relay(n) => n.predict(prior),
-            Self::Wave(..) => unreachable!("wave runs on ticks"),
             Self::Delay(n, gate) => n.predict_with(prior, *gate),
         }
     }
     fn observe(&mut self, prior: &[Frame], next: Frame) {
         match self {
             Self::Relay(n) => n.observe(prior, next),
-            Self::Wave(..) => unreachable!("wave learns paced lines"),
             Self::Delay(n, _) => n.observe(prior, next),
         }
     }
     fn recruited(&self) -> usize {
         match self {
             Self::Relay(n) => n.recruited(),
-            Self::Wave(n, _) => n.recruited(),
             Self::Delay(n, _) => n.recruited(),
         }
     }
@@ -107,7 +120,7 @@ impl Predictor {
 
 #[derive(Default)]
 struct Speaker {
-    network: Predictor,
+    network: Engine,
     vocabulary: BTreeMap<Frame, String>,
 }
 
@@ -139,23 +152,27 @@ impl Speaker {
             history.push(code);
             new.insert(code, word.to_string());
         }
-        if let Predictor::Wave(n, path) = &mut self.network {
-            if query.is_some() {
-                let trace = propagation::release(n, *path, &propagation::paced(&history));
-                return propagation::display(trace, &self.vocabulary, stop, out);
+        let network = match &mut self.network {
+            Engine::Event(network) => network,
+            Engine::Wave(n, path, quiet) => {
+                if query.is_some() {
+                    let trace = propagation::release(n, *path, &propagation::paced(&history));
+                    return propagation::display(trace, &self.vocabulary, stop, out);
+                }
+                history.push(stop);
+                propagation::teach(n, &history, *quiet);
+                self.vocabulary.extend(new);
+                return writeln!(
+                    out,
+                    "taught {} events · {} detectors · {} quiet-only offsets",
+                    history.len(),
+                    n.recruited(),
+                    n.quiet_only()
+                );
             }
-            history.push(stop);
-            n.teach(&propagation::paced(&history));
-            self.vocabulary.extend(new);
-            return writeln!(
-                out,
-                "taught {} events · {} detectors",
-                history.len(),
-                n.recruited()
-            );
-        }
+        };
         if query.is_some() {
-            let response = generate(&history, stop, |x| self.network.predict(x));
+            let response = generate(&history, stop, |x| network.predict(x));
             for word in response.words {
                 match self.vocabulary.get(&word) {
                     Some(text) => write!(out, "{text:?} ")?,
@@ -178,28 +195,28 @@ impl Speaker {
         let mut silent = 0;
         for (i, &event) in history.iter().enumerate() {
             let prior = &history[..i];
-            match self.network.predict(prior) {
+            match network.predict(prior) {
                 Some(guess) if guess == event => right += 1,
                 Some(_) => wrong += 1,
                 None => silent += 1,
             }
-            self.network.observe(prior, event);
+            network.observe(prior, event);
         }
         self.vocabulary.extend(new);
         writeln!(
             out,
             "before feedback · {right} right · {wrong} wrong · {silent} silent · {} cells",
-            self.network.recruited()
+            network.recruited()
         )
     }
 }
 
 pub(super) fn run(
     seed: u64,
-    network: Predictor,
+    network: impl Into<Engine>,
 ) -> std::result::Result<(), Box<dyn std::error::Error>> {
     let mut speaker = Speaker {
-        network,
+        network: network.into(),
         ..Speaker::default()
     };
     let input = io::stdin();
@@ -232,7 +249,11 @@ mod tests {
         speaker.line(11, "> on", &mut output).unwrap();
         assert!(speaker.vocabulary.is_empty());
         speaker.line(11, "on two three", &mut io::sink()).unwrap();
-        let size = speaker.network.recruited();
+        let size = |s: &Speaker| match &s.network {
+            Engine::Event(n) => n.recruited(),
+            Engine::Wave(n, ..) => n.recruited(),
+        };
+        let before = size(&speaker);
         speaker.line(11, "> on", &mut output).unwrap();
         speaker.line(11, "> stranger", &mut output).unwrap();
         assert_eq!(
@@ -240,7 +261,63 @@ mod tests {
             "[silent]\n\"two\" \"three\" [end]\n[silent]\n"
         );
         assert_eq!(speaker.vocabulary.len(), 3);
-        assert_eq!(speaker.network.recruited(), size);
+        assert_eq!(size(&speaker), before);
+    }
+
+    #[test]
+    fn speech_order_follows_the_lesson_and_interrupted_output_is_visible() {
+        for (path, quiet, reverse, expected) in [
+            (
+                Path::Intact,
+                true,
+                false,
+                r#"+2 "here" +4 "red" +6 "meets" +8 "gold" +10 [end]"#,
+            ),
+            (
+                Path::Intact,
+                true,
+                true,
+                r#"+2 "here" +4 "gold" +6 "meets" +8 "red" +10 [end]"#,
+            ),
+            (
+                Path::NoReturn,
+                true,
+                false,
+                r#"+2 "here" +6 "meets" +10 [end]"#,
+            ),
+            (
+                Path::Intact,
+                false,
+                false,
+                r#"+2 "here" +4 "red" +6 "meets" +8 "gold" +10 [end] +14 [end]"#,
+            ),
+        ] {
+            let mut speaker = Speaker {
+                network: Engine::Wave(Wave::default(), path, quiet),
+                ..Speaker::default()
+            };
+            for line in include_str!("../../../../examples/wave.txt")
+                .lines()
+                .filter(|l| !l.starts_with('>'))
+            {
+                let mut words: Vec<_> = line.split_whitespace().collect();
+                if reverse {
+                    words.swap(5, 7);
+                }
+                speaker.line(45, &words.join(" "), &mut io::sink()).unwrap();
+            }
+            let vocabulary = speaker.vocabulary.clone();
+            let mut out = Vec::new();
+            speaker
+                .line(45, "> stranger ta juno ko", &mut io::sink())
+                .unwrap();
+            speaker.line(45, "> mira ta juno ko", &mut out).unwrap();
+            assert_eq!(speaker.vocabulary, vocabulary);
+            assert_eq!(
+                String::from_utf8(out).unwrap(),
+                format!("{expected} [observed 36 ticks]\n")
+            );
+        }
     }
 
     #[test]
@@ -248,7 +325,7 @@ mod tests {
         use brain_core::sequence::delay::relay::Credit;
         for (a, b) in [("v1", "v2"), ("v2", "v1")] {
             let mut speaker = Speaker {
-                network: Predictor::Relay(Relay::with_credit(Credit::Selected)),
+                network: Predictor::Relay(Relay::with_credit(Credit::Selected)).into(),
                 ..Speaker::default()
             };
             let mut before = Vec::new();

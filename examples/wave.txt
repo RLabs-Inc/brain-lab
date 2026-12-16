@@ -1,0 +1,36 @@
+mira ta sol ko here red meets blue
+mira ta sol ka there blue meets red
+mira to sol ko there blue meets red
+mira to sol ka here red meets blue
+mira ta pax ko here red meets lilac
+mira ta pax ka there lilac meets red
+mira to pax ko there lilac meets red
+mira to pax ka here red meets lilac
+sol ta juno ko here blue meets gold
+sol ta juno ka there gold meets blue
+sol to juno ko there gold meets blue
+sol to juno ka here blue meets gold
+sol ta mira ko here blue meets red
+sol ta mira ka there red meets blue
+sol to mira ko there red meets blue
+sol to mira ka here blue meets red
+juno ta pax ko here gold meets lilac
+juno ta pax ka there lilac meets gold
+juno to pax ko there lilac meets gold
+juno to pax ka here gold meets lilac
+juno ta sol ko here gold meets blue
+juno ta sol ka there blue meets gold
+juno to sol ko there blue meets gold
+juno to sol ka here gold meets blue
+pax ta mira ko here lilac meets red
+pax ta mira ka there red meets lilac
+pax to mira ko there red meets lilac
+pax to mira ka here lilac meets red
+pax ta juno ko here lilac meets gold
+pax ta juno ka there gold meets lilac
+pax to juno ko there gold meets lilac
+pax to juno ka here lilac meets gold
+> mira ta juno ko
+> mira ta juno ka
+> juno ta mira ko
+> stranger ta juno ko

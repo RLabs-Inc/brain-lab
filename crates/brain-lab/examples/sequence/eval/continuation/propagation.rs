@@ -1,6 +1,7 @@
 //! Only the evaluator knows a volley is an ending, a name, or a mistake.
+mod ordering;
 use super::{generate, End, Frame, Learner, Method, World};
-use crate::propagation::{paced, release, Trace, TICKS};
+use crate::propagation::{paced, release, teach, Trace, TICKS};
 use brain_core::sequence::{
     delay::wave::{Path, Volley, Wave},
     State, ACTIVE,
@@ -11,6 +12,7 @@ use std::error::Error;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum Arm {
+    IgnoreQuiet,
     Intact,
     Open,
     NoReturn,
@@ -65,9 +67,9 @@ impl Model {
         }
     }
 
-    fn teach(&mut self, events: &[Frame]) -> Result<(), Box<dyn Error>> {
+    fn teach(&mut self, events: &[Frame], quiet: bool) -> Result<(), Box<dyn Error>> {
         match self {
-            Self::Circuit(n, _) => n.teach(&paced(events)),
+            Self::Circuit(n, _) => teach(n, events, quiet),
             Self::Symbols(n, _) => {
                 let mut state = State::default();
                 for (i, &event) in events.iter().enumerate() {
@@ -103,9 +105,9 @@ struct Scores {
 }
 
 impl Scores {
-    fn score(&mut self, trace: Trace, reply: &[Frame], stop: Frame) -> Hit {
+    fn score(&mut self, trace: Trace, reply: &[Frame], stop: Frame, name: usize) -> Hit {
         let ticks = &trace.output;
-        let first = ticks[1].frame() == Some(reply[0]);
+        let first = ticks[2 * name + 1].frame() == Some(reply[name]);
         let second = ticks[2 * reply.len() - 1].frame() == reply.last().copied();
         let length = 2 * reply.len();
         let words = ticks[..length]
@@ -164,6 +166,14 @@ struct Stats {
     unknown_name: usize,
     unknown_cue: usize,
     unknown_all: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    swap: Option<ordering::Swap>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    opener: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    detectors: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    quiet_only: Option<usize>,
 }
 
 #[derive(Default, Serialize)]
@@ -200,8 +210,17 @@ fn active(t: Trace) -> usize {
     usize::from(t.premature || t.output.iter().any(|x| x.count() > 0))
 }
 
-fn measure(w: &World, arm: Arm) -> Result<(Stats, Vec<Hit>), Box<dyn Error>> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Study {
+    Propagation,
+    Quiet,
+    Ordering,
+}
+
+fn measure(w: &World, arm: Arm, study: Study) -> Result<(Stats, Vec<Hit>), Box<dyn Error>> {
     let mut s = Stats::default();
+    let name = usize::from(study == Study::Ordering);
+    let quiet = study != Study::Propagation && arm != Arm::IgnoreQuiet;
     let mut held = Vec::new();
     // Adjacent probes have opposing directions. Keep successes paired by item.
     let mut both = vec![[true; 4]; w.probes.len()];
@@ -215,32 +234,55 @@ fn measure(w: &World, arm: Arm) -> Result<(Stats, Vec<Hit>), Box<dyn Error>> {
                 i
             };
             let y = &w.lessons[j].replies[teacher];
-            s.online.score(m.present(&lesson.prompt, 0), y, w.stop);
+            s.online
+                .score(m.present(&lesson.prompt, 0), y, w.stop, name);
             if arm != Arm::Frozen {
                 let mut line = lesson.prompt.to_vec();
                 line.extend(y);
                 line.push(w.stop);
-                m.teach(&line)?;
+                m.teach(&line, quiet)?;
+            }
+        }
+        if let Model::Circuit(n, _) = &m {
+            if study != Study::Propagation {
+                *s.detectors.get_or_insert(0) += n.recruited();
+            }
+            if quiet {
+                *s.quiet_only.get_or_insert(0) += n.quiet_only();
+            }
+            if study == Study::Ordering && arm == Arm::Intact {
+                let swap = s.swap.get_or_insert_with(Default::default);
+                for l in &w.probes {
+                    swap.check(w, n, l, teacher);
+                }
             }
         }
         for l in &w.lessons {
             s.replay
-                .score(m.present(&l.prompt, 0), &l.replies[teacher], w.stop);
+                .score(m.present(&l.prompt, 0), &l.replies[teacher], w.stop, name);
         }
         for (l, pass) in w.probes.iter().zip(&mut both) {
             let [x, cue, y, q] = l.prompt;
             let expected = &l.replies[teacher];
-            let hit = s.held.score(m.present(&l.prompt, 0), expected, w.stop);
+            let trace = m.present(&l.prompt, 0);
+            if study == Study::Ordering {
+                *s.opener.get_or_insert(0) +=
+                    usize::from(trace.output[1].frame() == Some(expected[0]));
+            }
+            let hit = s.held.score(trace, expected, w.stop, name);
             held.push(hit);
             pass[0] &= hit.exact;
-            pass[1] &= s.gap.score(m.present(&l.prompt, 1), expected, w.stop).exact;
+            pass[1] &= s
+                .gap
+                .score(m.present(&l.prompt, 1), expected, w.stop, name)
+                .exact;
             pass[2] &= s
                 .two_quiet
-                .score(m.present(&l.prompt, 2), expected, w.stop)
+                .score(m.present(&l.prompt, 2), expected, w.stop, name)
                 .exact;
             pass[3] &= s
                 .inserted
-                .score(m.present(&[x, cue, y, a, q], 0), expected, w.stop)
+                .score(m.present(&[x, cue, y, a, q], 0), expected, w.stop, name)
                 .exact;
             s.unknown_name += active(m.present(&[a, cue, y, q], 0));
             s.unknown_cue += active(m.present(&[x, a, y, q], 0));
@@ -263,11 +305,12 @@ fn measure(w: &World, arm: Arm) -> Result<(Stats, Vec<Hit>), Box<dyn Error>> {
     Ok((s, held))
 }
 
-fn study(world: &World) -> Result<Vec<Report>, Box<dyn Error>> {
+fn study(world: &World, experiment: Study) -> Result<Vec<Report>, Box<dyn Error>> {
     let mut runs = Vec::new();
     let mut intact = Vec::<Hit>::new();
     for method in [
         Arm::Intact,
+        Arm::IgnoreQuiet,
         Arm::Open,
         Arm::NoReturn,
         Arm::Clear,
@@ -275,7 +318,10 @@ fn study(world: &World) -> Result<Vec<Report>, Box<dyn Error>> {
         Arm::Shuffled,
         Arm::Symbols,
     ] {
-        let (stats, hits) = measure(world, method)?;
+        if method == Arm::IgnoreQuiet && experiment == Study::Propagation {
+            continue;
+        }
+        let (stats, hits) = measure(world, method, experiment)?;
         let mut cut_effect = None;
         if method == Arm::Intact {
             intact = hits;
@@ -298,12 +344,17 @@ fn study(world: &World) -> Result<Vec<Report>, Box<dyn Error>> {
     Ok(runs)
 }
 
-pub fn run(seed: u64, seeds: u32, json: bool) -> Result<(), Box<dyn Error>> {
+pub fn run(seed: u64, seeds: u32, json: bool, experiment: Study) -> Result<(), Box<dyn Error>> {
     let last = seed
         .checked_add(u64::from(seeds - 1))
         .ok_or("seed range overflow")?;
     for seed in seed..=last {
-        let runs = study(&World::new(seed))?;
+        let world = if experiment == Study::Ordering {
+            ordering::two_cues(seed)
+        } else {
+            World::new(seed)
+        };
+        let runs = study(&world, experiment)?;
         if json {
             println!("{}", serde_json::json!({"seed":seed,"runs":runs}));
         } else {
@@ -325,6 +376,12 @@ pub fn run(seed: u64, seeds: u32, json: bool) -> Result<(), Box<dyn Error>> {
                     s.groups.gap,
                     s.groups.inserted
                 );
+                if let Some(swap) = s.swap {
+                    println!(
+                        "  First volley intervention · own {} · switched {} · trials {}",
+                        swap.sham, swap.switched, swap.trials
+                    );
+                }
                 if let Some(c) = r.cut_effect {
                     println!("  Lost after cutting feedback · first {} · second {} · full {} · gained {}",c.first.lost,c.second.lost,c.exact.lost,c.exact.gained);
                 }
@@ -350,13 +407,13 @@ mod tests {
             output,
             premature: false,
         };
-        assert!(s.score(trace(output), answer, w.stop).exact);
+        assert!(s.score(trace(output), answer, w.stop, 0).exact);
         output[TICKS - 1] = w.stop.into();
-        assert!(!s.score(trace(output), answer, w.stop).exact);
+        assert!(!s.score(trace(output), answer, w.stop, 0).exact);
         output[TICKS - 1] = w.unknown.into();
-        assert!(!s.score(trace(output), answer, w.stop).exact);
+        assert!(!s.score(trace(output), answer, w.stop, 0).exact);
         output[0] = w.stop.into();
-        assert!(!s.score(trace(output), answer, w.stop).words);
+        assert!(!s.score(trace(output), answer, w.stop, 0).words);
         assert_eq!(
             (s.exact, s.through_end, s.extra_end_only, s.late),
             (1, 3, 1, 3)
