@@ -1,6 +1,7 @@
 //! Immutable binary coincidence graph. A tick carries packets referencing
 //! outgoing contacts. Only active packets and their contacts need processing.
 //! No per-query array indexed by the number of learned detectors.
+pub mod history;
 pub mod live;
 use std::collections::BTreeMap;
 

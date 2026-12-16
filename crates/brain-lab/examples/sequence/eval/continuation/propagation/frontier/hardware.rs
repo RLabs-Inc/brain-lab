@@ -1,8 +1,8 @@
 //! Time equal, pre-encoded queries. Predictions, including the controlled
 //! activity sweep, are checked outside the clock before we publish costs.
 use super::{
-    equal, fit, ordering, totals, Backend, Graph, Image, Probe, Result, Signal, Stimuli, Teaching,
-    Traversal, Work, CHANNELS, SILENT,
+    equal, fit, ordering, totals, Backend, Graph, History, Image, Probe, Result, Signal, Stimuli,
+    Teaching, Traversal, Work, CHANNELS, SILENT,
 };
 use brain_core::frontier::{Cell, Input};
 use brain_gpu::frontier::{Measurement, Resident};
@@ -156,15 +156,24 @@ pub(super) fn ledger(
     Ok(rows)
 }
 
+#[derive(Clone, Copy)]
+enum Host<'a> {
+    Packet(&'a Graph),
+    Bits(&'a History),
+}
+
 fn cpu(
-    graph: &Graph,
+    graph: Host<'_>,
     x: &[Signal],
     ticks: usize,
 ) -> std::result::Result<Measurement, &'static str> {
     let mut trace = vec![SILENT; x.len()];
     let mut work = Vec::with_capacity(x.len() / ticks);
     for (input, out) in x.chunks_exact(ticks).zip(trace.chunks_exact_mut(ticks)) {
-        work.push(graph.run(input, out)?);
+        work.push(match graph {
+            Host::Packet(g) => g.run(input, out)?,
+            Host::Bits(g) => g.run(input, out)?,
+        });
     }
     Ok(Measurement {
         trace,
@@ -179,12 +188,27 @@ struct Device {
     upload: u128,
 }
 
+#[derive(Clone, Copy)]
+enum Study {
+    Original,
+    Grouping,
+    Matched,
+}
+
+#[derive(Clone, Copy)]
+enum Method<'a> {
+    Serial(Host<'a>),
+    Parallel(Host<'a>),
+    Metal(usize),
+}
+
 struct Setup {
     graph: Graph,
+    history: Option<History>,
     devices: Vec<Device>,
     cells: Vec<Cell>,
-    sizes: [usize; 2],
-    packing: [u128; 2],
+    sizes: [usize; 3],
+    packing: [u128; 3],
 }
 
 impl Setup {
@@ -192,24 +216,26 @@ impl Setup {
         backend: &Backend,
         cells: &[Cell],
         activity: &[u32; CHANNELS],
-        grouped: bool,
+        study: Study,
     ) -> Result<Self> {
         let start = Instant::now();
         let graph = Graph::compile(cells, activity)?;
         let packet = start.elapsed().as_nanos();
         let start = Instant::now();
         let image = Image::compile(cells)?;
-        let packing = [packet, start.elapsed().as_nanos()];
-        let sizes = [std::mem::size_of_val(graph.words()), image.bytes()];
+        let mut packing = [packet, start.elapsed().as_nanos(), 0];
+        let mut sizes = [std::mem::size_of_val(graph.words()), image.bytes(), 0];
+        let mut devices = vec![];
         let start = Instant::now();
         let resident = backend.engine.upload(&graph)?;
-        let mut devices = vec![Device {
+        devices.push(Device {
             method: None,
             resident,
             upload: start.elapsed().as_nanos(),
-        }];
+        });
         for &(method, ref pipeline) in &backend.lanes {
-            if !grouped && matches!(method, Traversal::Striped | Traversal::Packed) {
+            let grouped = matches!(method, Traversal::Striped | Traversal::Packed);
+            if matches!(study, Study::Original) && grouped {
                 continue;
             }
             let start = Instant::now();
@@ -220,8 +246,16 @@ impl Setup {
                 upload: start.elapsed().as_nanos(),
             });
         }
+        let history = matches!(study, Study::Matched).then(|| {
+            let start = Instant::now();
+            let history = History::new(image);
+            packing[2] = packing[1] + start.elapsed().as_nanos();
+            sizes[2] = history.bytes();
+            history
+        });
         Ok(Self {
             graph,
+            history,
             devices,
             cells: cells.to_vec(),
             sizes,
@@ -230,14 +264,6 @@ impl Setup {
     }
 
     fn measure(&self, seed: u64, case: &str, x: &[Signal], ticks: usize, json: bool) -> Result<()> {
-        // CPU first, all GPU controls in turn, then the worker pool for a batch.
-        let worker_index = self.devices.len() + 1;
-        let device = |i: usize| i.checked_sub(1).and_then(|j| self.devices.get(j));
-        let name = |i| match device(i) {
-            Some(d) => d.method.map_or("packets", Traversal::name),
-            None if i == 0 => "cpu",
-            None => "cpu8",
-        };
         let streams = x.len() / ticks;
         let mut devices = self
             .devices
@@ -245,25 +271,43 @@ impl Setup {
             .map(|d| d.resident.batch(streams, ticks))
             .collect::<std::result::Result<Vec<_>, _>>()?;
         let parallel = streams >= 8 && streams.is_multiple_of(8);
-        let methods = worker_index + usize::from(parallel);
+        let packet = Host::Packet(&self.graph);
+        let history = self.history.as_ref().map(Host::Bits);
+        let mut order = vec![Method::Serial(packet)];
+        order.extend((0..devices.len()).map(Method::Metal));
+        order.extend(history.map(Method::Serial));
+        if parallel {
+            order.push(Method::Parallel(packet));
+            order.extend(history.map(Method::Parallel));
+        }
+        let device = |i: usize| match order[i] {
+            Method::Metal(j) => Some(&self.devices[j]),
+            _ => None,
+        };
+        let name = |i: usize| match order[i] {
+            Method::Metal(j) => self.devices[j].method.map_or("packets", Traversal::name),
+            Method::Serial(Host::Packet(_)) => "cpu",
+            Method::Parallel(Host::Packet(_)) => "cpu8",
+            Method::Serial(Host::Bits(_)) => "bits",
+            Method::Parallel(Host::Bits(_)) => "bits8",
+        };
+        let methods = order.len();
         let mut wall = vec![[0u128; 31]; methods];
         let mut gpu = vec![[0u128; 31]; methods];
         let mut scores = vec![Work::default(); methods];
-        let expected = cpu(&self.graph, x, ticks)?;
+        let expected = cpu(Host::Packet(&self.graph), x, ticks)?;
         let counts = ledger(&self.cells, x, &expected.trace, ticks, &expected.work)?;
         let peak = counts.iter().map(|r| r.peak).max().unwrap();
         let scans = counts.iter().map(|r| r.scans).sum::<usize>();
-        let graph = &self.graph;
-
         std::thread::scope(|scope| -> Result<()> {
             let mut workers = vec![];
             if parallel {
                 for slice in x.chunks_exact(x.len() / 8) {
-                    let (start, requests) = std::sync::mpsc::sync_channel::<()>(1);
+                    let (start, requests) = std::sync::mpsc::sync_channel::<Host<'_>>(1);
                     let (done, results) = std::sync::mpsc::sync_channel(1);
                     scope.spawn(move || {
-                        while requests.recv().is_ok() {
-                            if done.send(cpu(graph, slice, ticks)).is_err() {
+                        while let Ok(source) = requests.recv() {
+                            if done.send(cpu(source, slice, ticks)).is_err() {
                                 break;
                             }
                         }
@@ -275,11 +319,11 @@ impl Setup {
                 for offset in 0..methods {
                     let i = (repeat + offset) % methods;
                     let start = Instant::now();
-                    let result = black_box(match i {
-                        0 => cpu(graph, x, ticks)?,
-                        k if k == worker_index => {
+                    let result = black_box(match order[i] {
+                        Method::Serial(source) => cpu(source, x, ticks)?,
+                        Method::Parallel(source) => {
                             for (tx, _) in &workers {
-                                tx.send(())?;
+                                tx.send(source).map_err(|_| "CPU worker disconnected")?;
                             }
                             let mut trace = Vec::with_capacity(x.len());
                             let mut work = Vec::with_capacity(streams);
@@ -294,11 +338,17 @@ impl Setup {
                                 gpu: None,
                             }
                         }
-                        _ => devices[i - 1].measure(x)?,
+                        Method::Metal(j) => devices[j].measure(x)?,
                     });
                     let elapsed = start.elapsed().as_nanos();
                     equal(name(i), &result.trace, &expected.trace, ticks)?;
-                    if let Some(method) = device(i).and_then(|d| d.method) {
+                    let comparison = match order[i] {
+                        Method::Serial(Host::Bits(_)) | Method::Parallel(Host::Bits(_)) => {
+                            Some(Traversal::Sparse)
+                        }
+                        _ => device(i).and_then(|d| d.method),
+                    };
+                    if let Some(method) = comparison {
                         for (row, obs) in counts.iter().zip(&result.work) {
                             row.check(method, obs)?;
                         }
@@ -322,7 +372,10 @@ impl Setup {
             gpu[i].sort_unstable();
             let method = device(i).and_then(|d| d.method);
             let steps = method.map(|m| counts.iter().map(|r| r.steps(m)).sum::<u64>());
-            let index = usize::from(method.is_some());
+            let index = match order[i] {
+                Method::Serial(Host::Bits(_)) | Method::Parallel(Host::Bits(_)) => 2,
+                _ => usize::from(method.is_some()),
+            };
             let work = scores[i];
             let mid = wall[i][15];
             let p95 = wall[i][29];
@@ -427,8 +480,8 @@ fn feedback(backend: &Backend, seed: u64, json: bool) -> Result<()> {
                 std::mem::swap(&mut cell.source, cell.partner.as_mut().unwrap());
             }
         }
-        let setup = Setup::new(backend, &cells, &[0; CHANNELS], true)?;
-        let result = cpu(&setup.graph, &x, TICKS)?;
+        let setup = Setup::new(backend, &cells, &[0; CHANNELS], Study::Grouping)?;
+        let result = cpu(Host::Packet(&setup.graph), &x, TICKS)?;
         equal(case, &result.trace, &wanted, TICKS)?;
         let row = &ledger(&cells, &x, &result.trace, TICKS, &result.work)?[0];
         let free = TICKS as u64 - 1;
@@ -446,12 +499,12 @@ fn feedback(backend: &Backend, seed: u64, json: bool) -> Result<()> {
     Ok(())
 }
 
-fn learned(backend: &Backend, seed: u64, grouped: bool) -> Result<(Setup, Stimuli)> {
+fn learned(backend: &Backend, seed: u64, study: Study) -> Result<(Setup, Stimuli)> {
     let w = ordering::two_cues(seed);
     let (n, activity) = fit(&w, 0, Teaching::Original);
     let query = Stimuli::new(&w, Probe::Ordinary);
-    let network = Setup::new(backend, &n.projections(), &activity, grouped)?;
-    let actual = cpu(&network.graph, &query.signals, query.ticks)?;
+    let network = Setup::new(backend, &n.projections(), &activity, study)?;
+    let actual = cpu(Host::Packet(&network.graph), &query.signals, query.ticks)?;
     equal(
         "CPU",
         &actual.trace,
@@ -461,13 +514,18 @@ fn learned(backend: &Backend, seed: u64, grouped: bool) -> Result<(Setup, Stimul
     Ok((network, query))
 }
 
-pub(crate) fn concurrency(seed: u64, json: bool) -> Result<()> {
+pub(crate) fn concurrency(seed: u64, json: bool, matched: bool) -> Result<()> {
+    let study = if matched {
+        Study::Matched
+    } else {
+        Study::Grouping
+    };
     use rand::{rngs::StdRng, seq::SliceRandom, Rng, SeedableRng};
     const TICKS: usize = 513;
     const STREAMS: usize = 240;
     let backend = Backend::new()?;
-    let (network, query) = learned(&backend, seed, true)?;
-    let ring = Setup::new(&backend, &recurrent(1), &[0; CHANNELS], true)?;
+    let (network, query) = learned(&backend, seed, study)?;
+    let ring = Setup::new(&backend, &recurrent(1), &[0; CHANNELS], study)?;
 
     // A strict minimum among all rotations excludes both phase copies
     // and short cycles. Shuffle before choosing prefixes for the sweep.
@@ -486,7 +544,7 @@ pub(crate) fn concurrency(seed: u64, json: bool) -> Result<()> {
             expected[i * TICKS + t][0] = state(t);
         }
     }
-    let actual = cpu(&ring.graph, &x, TICKS)?;
+    let actual = cpu(Host::Packet(&ring.graph), &x, TICKS)?;
     equal("rotation", &actual.trace, &expected, TICKS)?;
     if actual
         .work
@@ -510,7 +568,12 @@ pub(crate) fn concurrency(seed: u64, json: bool) -> Result<()> {
 
 pub(crate) fn run(seed: u64, json: bool, grouped: bool) -> Result<()> {
     let backend = Backend::new()?;
-    let (network, query) = learned(&backend, seed, grouped)?;
+    let study = if grouped {
+        Study::Grouping
+    } else {
+        Study::Original
+    };
+    let (network, query) = learned(&backend, seed, study)?;
     for streams in [1, query.signals.len() / query.ticks] {
         network.measure(
             seed,
@@ -520,7 +583,7 @@ pub(crate) fn run(seed: u64, json: bool, grouped: bool) -> Result<()> {
             json,
         )?;
     }
-    let graph = Setup::new(&backend, &fixture(), &[0; CHANNELS], grouped)?;
+    let graph = Setup::new(&backend, &fixture(), &[0; CHANNELS], study)?;
     for (case, offset, size) in [
         ("quiet", 0, 0),
         ("low1", 0, 1),
@@ -570,7 +633,7 @@ pub(crate) fn fixture_for_submission(seed: u64) -> Result<()> {
     let cells = n.projections();
     let image = Image::compile(&cells)?;
     let graph = Graph::compile(&cells, &activity)?;
-    let result = cpu(&graph, &query.signals, query.ticks)?;
+    let result = cpu(Host::Packet(&graph), &query.signals, query.ticks)?;
     equal("CPU", &result.trace, &oracle, query.ticks)?;
     let counts: Vec<_> = ledger(&cells, &query.signals, &oracle, query.ticks, &result.work)?
         .into_iter()

@@ -90,6 +90,9 @@ enum Command {
     #[cfg(all(target_os = "macos", feature = "metal"))]
     /// Time full and sparse traversal on frozen graphs and controlled bursts
     Hardware {
+        /// Repeat the concurrency sweep with the same packed graph on CPU and GPU
+        #[arg(long, conflicts_with_all = ["concurrency", "grouped", "submission_input"])]
+        matched: bool,
         /// Sweep independent streams on learned prompts and sustained cyclic activity
         #[arg(long, conflicts_with_all = ["grouped", "submission_input"])]
         concurrency: bool,
@@ -367,14 +370,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         #[cfg(all(target_os = "macos", feature = "metal"))]
         Some(Command::Hardware {
+            matched,
             concurrency,
             grouped,
             submission_input,
             json,
         }) => {
-            if concurrency {
+            if concurrency || matched {
                 return eval::continuation::propagation::frontier::hardware::concurrency(
-                    args.seed, json,
+                    args.seed, json, matched,
                 );
             }
             if submission_input {

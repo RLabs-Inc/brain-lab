@@ -2,14 +2,12 @@
 //! distinct sensory assembly. A source has no semantic role in this packing.
 use super::{Engine, Resident};
 use crate::GpuDevice;
+pub use brain_core::frontier::history::Image;
 use brain_core::{
-    frontier::{Cell, Input, Signal, CAP, DELAYS, SILENT},
+    frontier::{history::WIDTH, CAP, DELAYS},
     BrainError, Result,
 };
-use std::{collections::BTreeMap, rc::Rc};
-
-const WIDTH: usize = 32;
-const _: () = assert!(DELAYS <= WIDTH);
+use std::rc::Rc;
 
 #[derive(Clone, Copy, Debug)]
 pub enum Traversal {
@@ -43,80 +41,6 @@ impl Traversal {
 }
 
 pub struct Lanes(Engine);
-pub struct Image(Vec<u32>);
-
-fn invalid(s: &str) -> BrainError {
-    BrainError::InvalidConfig(s.into())
-}
-
-impl Image {
-    /// Read-only packing used to give both native Metal APIs the same graph.
-    pub fn words(&self) -> &[u32] {
-        &self.0
-    }
-    pub fn bytes(&self) -> usize {
-        std::mem::size_of_val(self.0.as_slice())
-    }
-
-    pub fn compile(cells: &[Cell]) -> Result<Self> {
-        // Layout: 6 words per mask, one delay bitmap per source, one
-        // transmitter bitmap per delay, then a range per (source,delay).
-        // The final bank stores a tap pair per edge and 7 projection words.
-        let mut ids = BTreeMap::<Signal, usize>::new();
-        for c in cells {
-            if c.strength == 0 || c.output == SILENT || c.partner == Some(c.source) {
-                return Err(invalid("Empty projection or repeated contact"));
-            }
-            for tap in [Some(c.source), c.partner].into_iter().flatten() {
-                if tap.signal == SILENT || !(1..=DELAYS as u32).contains(&tap.delay) {
-                    return Err(invalid("Invalid input or delay"));
-                }
-                let next = ids.len();
-                ids.entry(tap.signal).or_insert(next);
-                if ids.len() > WIDTH {
-                    return Err(invalid(
-                        "SIMD history supports at most 32 different source masks",
-                    ));
-                }
-            }
-        }
-        let ranges = 8 * WIDTH;
-        let size = ranges + 2 * WIDTH * DELAYS;
-        if cells.len() > (u32::MAX as usize - size - 1) / 8 {
-            return Err(invalid("SIMD image too large"));
-        }
-        let mut words = vec![0; size + 1 + 8 * cells.len()];
-        words[size] = cells.len() as u32;
-        let mut lists = vec![Vec::new(); WIDTH * DELAYS];
-        for (mask, &lane) in &ids {
-            words[6 * lane..6 * lane + 6].copy_from_slice(mask);
-        }
-        let tap = |x: Input| ids[&x.signal] + WIDTH * (x.delay as usize - 1);
-        for c in cells {
-            for x in [Some(c.source), c.partner].into_iter().flatten() {
-                words[7 * WIDTH + x.delay as usize - 1] |= 1 << ids[&x.signal];
-            }
-            let a = tap(c.source);
-            words[6 * WIDTH + a % WIDTH] |= 1 << (a / WIDTH);
-            lists[a].push((c.partner.map_or(a, tap), c));
-        }
-        let mut index = 0;
-        for (a, list) in lists.into_iter().enumerate() {
-            words[ranges + 2 * a] = index as u32;
-            words[ranges + 2 * a + 1] = list.len() as u32;
-            for (b, c) in list {
-                // A single contact uses the same tap twice. A partner-only
-                // tap participates in arrival counts but owns no edge.
-                words[size + 1 + index] = (a | (b << 16)) as u32;
-                let p = size + 1 + cells.len() + 7 * index;
-                words[p] = c.strength;
-                words[p + 1..p + 7].copy_from_slice(&c.output);
-                index += 1;
-            }
-        }
-        Ok(Self(words))
-    }
-}
 
 impl Lanes {
     pub fn new(traversal: Traversal) -> Result<Self> {
@@ -129,7 +53,9 @@ impl Lanes {
         gpu.load_shaders(&src)?;
         let pipeline = gpu.get_pipeline("lanes")?;
         if pipeline.thread_execution_width() != WIDTH as u64 {
-            return Err(invalid("SIMD history requires 32 lanes"));
+            return Err(BrainError::InvalidConfig(
+                "SIMD history requires 32 lanes".into(),
+            ));
         }
         Ok(Self(Engine {
             gpu: Rc::new(gpu),
@@ -139,14 +65,14 @@ impl Lanes {
     }
 
     pub fn upload(&self, image: &Image) -> Result<Resident> {
-        self.0.upload_words(&image.0)
+        self.0.upload_words(image.words())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use brain_core::frontier::Graph;
+    use brain_core::frontier::{Cell, Graph, Input, Signal, SILENT};
     fn mask(i: u32) -> Signal {
         let mut s = SILENT;
         s[i as usize / 32] = 1 << (i % 32);

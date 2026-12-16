@@ -1,10 +1,14 @@
 //! Compile a frozen network without knowing the language. Only this
 //! evaluator has the original teacher, held-out prompts and expected words.
 use super::{ordering, paced, teach, Frame, Path, Volley, Wave, World, TICKS};
-use brain_core::frontier::{channels, Graph, Signal, Work, CHANNELS, SILENT};
+use brain_core::frontier::{
+    channels,
+    history::{History, Image},
+    Graph, Signal, Work, CHANNELS, SILENT,
+};
 #[cfg(all(target_os = "macos", feature = "metal"))]
 use brain_gpu::frontier::{
-    lanes::{Image, Lanes, Traversal},
+    lanes::{Lanes, Traversal},
     Engine,
 };
 use serde_json::{json, Value};
@@ -29,10 +33,10 @@ impl Backend {
     fn new() -> Result<Self> {
         #[cfg(all(target_os = "macos", feature = "metal"))]
         eprintln!(
-            "Checking every tick on Wave, CPU and Metal packets, sparse, full, adaptive, striped and packed SIMD histories"
+            "Checking every tick on Wave, CPU history, CPU and Metal packets, sparse, full, adaptive, striped and packed SIMD histories"
         );
         #[cfg(not(all(target_os = "macos", feature = "metal")))]
-        eprintln!("Checking reference and packet CPU only");
+        eprintln!("Checking reference, CPU packets and CPU history");
         Ok(Self {
             #[cfg(all(target_os = "macos", feature = "metal"))]
             engine: Engine::new()?,
@@ -173,15 +177,16 @@ fn verify(w: &World, teacher: usize, mode: Teaching, _backend: &Backend) -> Resu
     let graph = Graph::compile(&cells, &counts)?;
     #[cfg(all(target_os = "macos", feature = "metal"))]
     let resident = _backend.engine.upload(&graph)?;
+    let image = Image::compile(&cells)?;
     #[cfg(all(target_os = "macos", feature = "metal"))]
     let histories = {
-        let image = Image::compile(&cells)?;
         _backend
             .lanes
             .iter()
             .map(|(method, device)| Ok((*method, device.upload(&image)?)))
             .collect::<Result<Vec<_>>>()?
     };
+    let history = History::new(image);
     let mut digest = Sha256::new();
     let mut cases = vec![];
     for probe in [Probe::Ordinary, Probe::NewName, Probe::NewCue, Probe::Pause] {
@@ -191,6 +196,19 @@ fn verify(w: &World, teacher: usize, mode: Teaching, _backend: &Backend) -> Resu
         let expected = inputs.reference(&n, num);
         let (trace, work) = inputs.cpu(&graph, num)?;
         equal("packet CPU", &trace, &expected, ticks)?;
+        let mut bits = vec![SILENT; trace.len()];
+        for ((x, y), packet) in inputs
+            .signals
+            .chunks_exact(ticks)
+            .zip(bits.chunks_exact_mut(ticks))
+            .zip(&work)
+        {
+            let count = history.run(x, y)?;
+            if (count.packets, count.visits) != (packet.packets, packet.visits) {
+                return Err("CPU history work counts differ".into());
+            }
+        }
+        equal("CPU history", &bits, &expected, ticks)?;
         #[cfg(all(target_os = "macos", feature = "metal"))]
         {
             let (spikes, counts) = resident.batch(num, ticks)?.run(&inputs.signals)?;
