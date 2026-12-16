@@ -13,3 +13,25 @@ Score 36 ticks after the last input. Require every expected volley at its taught
 Compare intact propagation, all projections, cutting only motor re-entry (delayed prompt currents survive), clearing older paths between events, no plasticity, shuffled replies within each cue and the previous whole-symbol conditional counter with its host loop and stop rule. Track losses and gains from cutting re-entry on the same prompts, including the first and second output names. An unfamiliar first name, an unfamiliar cue, and an entirely unfamiliar prompt have no assigned answer. Count any output. Probe separately with one extra quiet tick before the final input and with an unfamiliar event inserted in that position at normal cadence. Count premature output during quiet input ticks.
 
 Require 90% exact held-out groups and a 20 percentage point lead over cleared, frozen and shuffled controls for autonomous ordered continuation. Require a further 20 points over the re-entry cut to credit returning spikes for whole replies. Check whether losses affect the words or just the ending. Claim an advantage over the host loop only with a 20 point lead over the count baseline. Require 90% exact groups on each timing change for robustness and less than 1% activity on each unsupported class for reliable silence. Preserve failures. These probes cannot establish natural language understanding or biological fidelity.
+
+## Development
+
+Across 42–44, all 1,440 held-out traces were correct through the first end marker, and zero were quiet afterwards. The same thing happened with the return path cut. A console trace showed two end markers, so also count correct prefixes followed *only* by additional markers. Keep the primary score fixed. Measure a second empty tick in the timing probe to match the duration of one inserted event. The event-driven reference receives no indication of either physical pause. The all-unfamiliar check repeats the same opaque four-event prompt in each world.
+
+## Reserved worlds
+
+[Per-world measurements](results/propagation.jsonl) on 105001–105016. In each pair below the first count is correct **through** the marker. The second also requires silence afterwards. We keep the observation window open for 36 ticks, even after a correct or unreadable volley. The symbol baseline alone uses a host that stops reading at the marker.
+
+| Path | Before lesson /9,216 | Frozen replay /9,216 | Unseen /7,680 | Exact groups /1,920 |
+| --- | ---: | ---: | ---: | ---: |
+| Strongest projections | 3,815 / 0 | 9,216 / 0 | 7,680 / 0 | 0 |
+| All competent projections | 35 / 0 | 9,216 / 0 | 7,680 / 0 | 0 |
+| Disconnect returning spikes | 4,103 / 0 | 9,216 / 0 | 7,680 / 0 | 0 |
+| Clear older impulses | 0 / 0 | 0 / 0 | 0 / 0 | 0 |
+| No learning | 0 / 0 | 0 / 0 | 0 / 0 | 0 |
+| Shuffled replies | 1 / 0 | 0 / 0 | 0 / 0 | 0 |
+| Whole symbols with host stop | 3,815 / 3,815 | 9,216 / 9,216 | 7,680 / 7,680 | 1,920 |
+
+**The circuit failed the primary test.** Every correct held-out ending in the first three rows was followed by at least one more end signal, with no other extra words. None was still active in the final six ticks. Cutting re-entry lost and gained zero first names, second names or complete word sequences. Delayed input paths alone sufficed to generate both orders. Clearing those paths lost every ordered continuation. Removing competition hurt during learning. We cannot credit recurrence with the order here.
+
+With either one or two extra quiet ticks the intact model fired prematurely on 7,680/7,680 attempts per change and gave zero exact replies. An inserted unfamiliar event also gave zero. The event-based table ignored the pauses by construction and also failed the insertion. The intact model emitted something for every unfamiliar name and every unfamiliar cue, but stayed quiet on the entirely unfamiliar probe. The table produced output on 3,840 unfamiliar names and zero unfamiliar cues. Repeating the all-unknown question many times provides only one distinct case per world. Reliability and robustness both failed.

@@ -1,5 +1,6 @@
 //! Experimental CPU sequence memory, independent of the dialogue interpreter.
 mod eval;
+mod propagation;
 mod speak;
 
 use brain_core::sequence::{
@@ -16,7 +17,7 @@ use std::{
 #[derive(Parser)]
 #[command(
     about = "Teach an arbitrary sequence one observed word at a time",
-    after_help = "Default and grow modes use => word for feedback. In speak and relay modes a whole line teaches, and > starts a read-only query. Case and punctuation matter. No chat grammar or saved state."
+    after_help = "Default and grow modes use => word for feedback. In speak, relay and wave modes a whole line teaches, and > starts a read-only query. Case and punctuation matter. No chat grammar or saved state."
 )]
 struct Args {
     /// Seed for the word encoder or first evaluation world
@@ -53,6 +54,13 @@ enum Command {
         #[arg(long)]
         pairs: bool,
     },
+    /// Observe every burst for 36 ticks after a prompt, including after an ending
+    Wave {
+        #[arg(long, value_enum, default_value_t=propagation::Wiring::Intact)]
+        path: propagation::Wiring,
+    },
+    /// Compare autonomous propagation, cut pathways and a whole-symbol baseline
+    Propagation(Trials),
     /// Practice a shifted sentence form on old names and test new ones
     Practice(Trials),
     /// Change sentence length and measure transfer between learned forms
@@ -271,6 +279,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 args.seed,
                 speak::Predictor::Relay(if pairs { model.with_pairs() } else { model }),
             );
+        }
+        Some(Command::Wave { path }) => {
+            return speak::run(
+                args.seed,
+                speak::Predictor::Wave(Default::default(), path.into()),
+            )
+        }
+        Some(Command::Propagation(Trials { seeds, json })) => {
+            return eval::continuation::propagation::run(args.seed, seeds, json)
         }
         Some(Command::Practice(Trials { seeds, json })) => {
             return eval::continuation::relay::forms::practice::run(args.seed, seeds, json)

@@ -2,6 +2,7 @@
 //! A key is a sparse list of excitatory contacts. The exact-match index skips
 //! neurons that cannot reach threshold. Only firing cells update their axons.
 pub mod relay;
+pub mod wave;
 use super::{Frame, ACTIVE, CHANNELS};
 use std::collections::BTreeMap;
 

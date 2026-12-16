@@ -1,5 +1,6 @@
 //! Free generation and a minimal text host. No special marker within a line.
-use super::{encode, Frame};
+use super::{encode, propagation, Frame};
+use brain_core::sequence::delay::wave::{Path, Wave};
 use brain_core::sequence::delay::{relay::Relay, DelayCircuit, Support, WINDOW};
 use std::{
     collections::BTreeMap,
@@ -71,6 +72,7 @@ impl From<Gate> for Support {
 pub(super) enum Predictor {
     Delay(DelayCircuit, Support),
     Relay(Relay),
+    Wave(Wave, Path),
 }
 
 impl Default for Predictor {
@@ -83,18 +85,21 @@ impl Predictor {
     fn predict(&self, prior: &[Frame]) -> Option<Frame> {
         match self {
             Self::Relay(n) => n.predict(prior),
+            Self::Wave(..) => unreachable!("wave runs on ticks"),
             Self::Delay(n, gate) => n.predict_with(prior, *gate),
         }
     }
     fn observe(&mut self, prior: &[Frame], next: Frame) {
         match self {
             Self::Relay(n) => n.observe(prior, next),
+            Self::Wave(..) => unreachable!("wave learns paced lines"),
             Self::Delay(n, _) => n.observe(prior, next),
         }
     }
     fn recruited(&self) -> usize {
         match self {
             Self::Relay(n) => n.recruited(),
+            Self::Wave(n, _) => n.recruited(),
             Self::Delay(n, _) => n.recruited(),
         }
     }
@@ -133,6 +138,21 @@ impl Speaker {
             }
             history.push(code);
             new.insert(code, word.to_string());
+        }
+        if let Predictor::Wave(n, path) = &mut self.network {
+            if query.is_some() {
+                let trace = propagation::release(n, *path, &propagation::paced(&history));
+                return propagation::display(trace, &self.vocabulary, stop, out);
+            }
+            history.push(stop);
+            n.teach(&propagation::paced(&history));
+            self.vocabulary.extend(new);
+            return writeln!(
+                out,
+                "taught {} events · {} detectors",
+                history.len(),
+                n.recruited()
+            );
         }
         if query.is_some() {
             let response = generate(&history, stop, |x| self.network.predict(x));

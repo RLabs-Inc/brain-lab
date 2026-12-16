@@ -2,6 +2,7 @@
 //! knows the roles, output alphabet, task boundaries and counterfactual labels.
 mod baselines;
 pub(crate) mod exposure;
+pub(crate) mod propagation;
 pub(crate) mod relay;
 pub(crate) mod support;
 use super::{random_frame, Frame, Result, Score, Turn};
@@ -274,7 +275,11 @@ mod tests {
 
     #[test]
     fn probes_and_replies_are_disjoint_and_reversible() {
-        for seed in (42..=44).chain(97001..=97016).chain(98001..=98016) {
+        for seed in (42..=44)
+            .chain(97001..=97016)
+            .chain(98001..=98016)
+            .chain(105001..=105016)
+        {
             let w = World::new(seed);
             assert_eq!((w.lessons.len(), w.probes.len()), (288, 240));
             let seen: BTreeSet<_> = w.lessons.iter().map(|l| l.prompt).collect();
