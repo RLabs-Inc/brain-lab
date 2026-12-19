@@ -137,6 +137,11 @@ impl Network {
         }
     }
 
+    /// Clear all learned contacts and diagnostic flags, retaining the wiring.
+    pub fn reset(&mut self) {
+        self.cells.fill([0; 2]);
+    }
+
     pub fn cells(&self) -> &[Cell] {
         &self.cells
     }
@@ -295,6 +300,8 @@ mod tests {
                 [255]
             );
             assert_eq!(snapshot, net.cells);
+            net.reset();
+            assert!(net.cells().iter().all(|c| *c == [0; 2]));
         }
     }
 }

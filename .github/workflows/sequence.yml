@@ -5,6 +5,12 @@ on:
     paths:
       - .github/workflows/sequence.yml
       - scripts/check-sequence.py
+      - scripts/check-columns.sh
+      - crates/brain-core/src/columns.rs
+      - crates/brain-gpu/src/columns.rs
+      - crates/brain-gpu/shaders/columns.metal
+      - crates/brain-lab/examples/columns/**
+      - docs/results/metal-columns.jsonl
       - crates/brain-core/src/circuit.rs
       - crates/brain-core/src/frontier.rs
       - crates/brain-core/src/frontier/**
@@ -31,6 +37,12 @@ on:
     paths:
       - .github/workflows/sequence.yml
       - scripts/check-sequence.py
+      - scripts/check-columns.sh
+      - crates/brain-core/src/columns.rs
+      - crates/brain-gpu/src/columns.rs
+      - crates/brain-gpu/shaders/columns.metal
+      - crates/brain-lab/examples/columns/**
+      - docs/results/metal-columns.jsonl
       - crates/brain-core/src/circuit.rs
       - crates/brain-core/src/frontier.rs
       - crates/brain-core/src/frontier/**
@@ -76,5 +88,8 @@ jobs:
         run: "cargo test --locked -p brain-core frontier::"
       - name: Measure predictions before each observed word
         run: cargo test --locked -p brain-lab --no-default-features --example sequence -- --nocapture
+      - name: Check column decisions, teacher changes and frozen probes on CPU
+        if: matrix.group == 'propagation'
+        run: scripts/check-columns.sh
       - name: Replay published experiments and compare per-seed predictions
         run: python3 scripts/check-sequence.py --group ${{ matrix.group }}

@@ -79,7 +79,8 @@ impl Kernels {
             events: GpuBuffer::new(device, MAX_ROWS * MAX_LEN),
             teachers: GpuBuffer::new(device, MAX_ROWS),
             predictions: GpuBuffer::new(device, MAX_ROWS),
-            trace: GpuBuffer::new(device, MAX_ROWS * MAX_LEN),
+            // Bind a valid single tick even when tracing is disabled.
+            trace: GpuBuffer::new(device, 1),
         })
     }
 }
@@ -132,6 +133,9 @@ impl Resident<'_> {
         }
         self.predictions.as_mut_slice()[..batch.rows()].fill(u32::MAX);
         if trace {
+            if self.trace.count < batch.bytes().len() {
+                self.trace = GpuBuffer::new(&self.kernels.gpu.device, batch.bytes().len());
+            }
             self.trace.as_mut_slice()[..batch.bytes().len()].fill([u32::MAX; COLUMNS]);
         }
         let time = objc::rc::autoreleasepool(|| -> Result<_> {
@@ -186,7 +190,10 @@ mod tests {
                 let spec = Spec::new(4096, 42, wiring).unwrap();
                 let mut cpu = Network::new(spec);
                 let mut gpu = kernels.allocate(spec).unwrap();
+                let lean = gpu.auxiliary_bytes();
+                let mut trace_ticks = 1;
                 for (rows, len, teach, trace) in [
+                    (7, 4, false, false),
                     (1, 1, true, true),
                     (512, 2, true, true),
                     (31, 13, false, true),
@@ -200,6 +207,13 @@ mod tests {
                     let batch = Batch::new(&x, len, teach.then_some(ys.as_slice())).unwrap();
                     let expected = cpu.run(batch, trace);
                     let (actual, _) = gpu.run(schedule, batch, trace).unwrap();
+                    if trace {
+                        trace_ticks = trace_ticks.max(rows * len);
+                    }
+                    assert_eq!(
+                        gpu.auxiliary_bytes(),
+                        lean + ((trace_ticks - 1) * size_of::<Spikes>()) as u64
+                    );
                     assert_eq!(
                         actual.predictions, expected.predictions,
                         "{schedule:?} {wiring:?}"

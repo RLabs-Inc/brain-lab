@@ -41,6 +41,12 @@ REPORTS = {
         "seed case streams method ticks rows bytes checks packets visits peak adaptive_scans steps",
         "wall p95 gpu pack upload",
     ),
+    "columns": (
+        ["--bench", "--seed", "117001", "--cells", "4096,1048576,16777216,268435456", "--json"],
+        168,
+        "seed cells wiring mode rows bytes_per_row method population_bytes device_aux_bytes trials",
+        "wall p95 gpu setup",
+    ),
     "submission": (
         ["scripts/check-metal4.sh", "112001"],
         4,
@@ -58,14 +64,19 @@ def summarize(name, launches, output):
     header = fields + [
         f"{metric}_{tag}_ns" for metric in times.split() for tag in ("min", "mid", "max")
     ]
-    paired = name in ("grouping", "concurrency", "matched")
+    paired = name in ("grouping", "concurrency", "matched", "columns")
     if paired:
         header.extend(f"wall_launch_{i}_ns" for i in range(1, 4))
     seen = set()
     table = []
     for group in zip(*launches):
         row = group[0]
-        key = (row.get("case"), row["streams"], row["method"])
+        if name == "columns":
+            key = (row["cells"], row["wiring"], row["mode"], row["rows"], row["method"])
+            if row["method"].startswith("metal") and any(not r["gpu_ns"] for r in group):
+                raise ValueError(f"Missing GPU interval for {key}")
+        else:
+            key = (row.get("case"), row["streams"], row["method"])
         if key in seen:
             raise ValueError(f"Duplicate configuration {key}")
         seen.add(key)
@@ -84,7 +95,11 @@ def summarize(name, launches, output):
                 values.extend(sorted(samples))
         if paired:
             values.extend(record["wall_ns"] for record in group)
+        if name == "columns":
+            values.append(round(row["rows"] * 1e9 / sorted(r["wall_ns"] for r in group)[1]))
         table.append(values)
+    if name == "columns":
+        header.append("requests_per_second")
     writer = csv.writer(output, lineterminator="\n")
     writer.writerow(header)
     writer.writerows(table)
@@ -96,11 +111,12 @@ def main():
     name = parser.parse_args().report
     args = REPORTS[name][0]
     if name != "submission":
+        example = "columns" if name == "columns" else "sequence"
         subprocess.run(
-            ["cargo", "build", "--locked", "--release", "-p", "brain-lab", "--example", "sequence"],
+            ["cargo", "build", "--locked", "--release", "-p", "brain-lab", "--example", example],
             cwd=ROOT, check=True,
         )
-        binary = Path(os.environ.get("CARGO_TARGET_DIR", "target")) / "release/examples/sequence"
+        binary = Path(os.environ.get("CARGO_TARGET_DIR", "target")) / "release/examples" / example
         args = [str(binary), *args]
     launches = []
     for _ in range(3):
