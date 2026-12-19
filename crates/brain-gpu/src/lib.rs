@@ -50,3 +50,6 @@ pub use sparse::{
 
 /// Compiled event-driven CPU/Metal comparison.
 pub mod frontier;
+
+/// Share a single recurrent stream across Metal SIMD groups.
+pub mod columns;

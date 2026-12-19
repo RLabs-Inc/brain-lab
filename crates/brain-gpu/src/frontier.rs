@@ -170,7 +170,7 @@ struct Buffers {
 // metal-rs 0.31 has no command time accessors. MTLCommandBuffer.h
 // declares these two no-argument selectors as returning CFTimeInterval
 // (double, in seconds). Read only on a completed macOS command buffer.
-fn elapsed(cmd: &CommandBufferRef) -> Option<Duration> {
+pub(crate) fn elapsed(cmd: &CommandBufferRef) -> Option<Duration> {
     // SAFETY: both selectors and their return types match MTLCommandBuffer.
     // The completed buffer is borrowed for the duration of both calls.
     let (start, end): (f64, f64) = unsafe {
@@ -215,7 +215,7 @@ impl Batch<'_> {
     }
 }
 
-fn submit(cmd: &CommandBufferRef) -> Result<()> {
+pub(crate) fn submit(cmd: &CommandBufferRef) -> Result<()> {
     cmd.commit();
     cmd.wait_until_completed();
     if cmd.status() != MTLCommandBufferStatus::Completed {

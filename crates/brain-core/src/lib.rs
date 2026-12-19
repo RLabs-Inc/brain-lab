@@ -41,3 +41,6 @@ pub mod sequence;
 
 /// Activity-driven execution of compiled coincidence graphs.
 pub mod frontier;
+
+/// Ordered online competition across recurrent columns.
+pub mod columns;
