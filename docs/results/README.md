@@ -6,6 +6,10 @@ This branch also includes [sequence recognition and streaming](../sequence-memor
 
 The [hardware study](../metal-hardware.md) adds [stage times](metal-stages.csv), [reserved trace checks](metal-lanes.jsonl), [activity and fan-out measurements](metal-lanes.csv) and [native Metal API costs](metal-submission.csv). The [grouping study](../metal-grouping.md) adds [fresh trace checks](metal-grouping.jsonl), [recurrent layouts](metal-grouping.csv), [stream counts](metal-concurrency.csv) and [shared CPU and GPU connectivity](metal-matched.csv). Run `python3 scripts/check-sequence.py` at the repository root to compare all twenty sets of counts, including the order circuit size sweep and the new frozen worlds. Timing comparisons require actual hardware.
 
+The [recurrent column study](../metal-columns.md) includes [spike digests and counts](metal-columns.jsonl) and [timings by execution width](metal-columns.csv). The [correction follow-up](../column-corrections.md) records [pre-feedback, frozen and contact counts](column-corrections.jsonl). Run `scripts/check-columns.sh` for the small CPU checks or `scripts/check-columns.sh --full --metal` on a Mac with over 10 GiB free for the complete comparison. The CPU and device checks use the same deterministic reports. Timing uses a separate release build and seed.
+
+## Original dialogue runs
+
 These runs used the locked debug build on an Apple M1 Max, with the development profile's optimization level 2 and Rust 1.100.1. Seeds 42, 43 and 44 each drove a fresh backend and a shuffled, synthetic dialogue. The question generator and scoring rules are in the [evaluation guide](../chat-evaluation.md).
 
 Each line in the [CPU report](cpu.jsonl) or [Metal report](metal.jsonl) contains aggregate counts and timings for one run. Neither report contains a conversation or a checkpoint. To collect a new comparison locally, run

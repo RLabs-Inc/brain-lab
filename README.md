@@ -118,6 +118,17 @@ target/release/examples/sequence hardware --matched --seed 115001
 
 These commands require Metal. On Apple silicon with the macOS 26 SDK and runtime, [compare the original and Metal 4 command APIs](scripts/check-metal4.sh) using the same shader, buffers and learned connections.
 
+### One learner, four GPU schedules
+
+In the [recurrent column experiment](docs/metal-columns.md), every byte makes 32 columns choose among eight candidate cells. Giving each candidate its own GPU lane cut the time for 64 ordered lessons from 5.06 to 2.50 ms on the M1 Max at 268 million cells. One CPU thread took 2.28 ms. For 256 independent reads, 64 threads per request finished in 1.40 ms against 1.54 ms for eight CPU workers.
+
+[What happens when an answer changes?](docs/column-corrections.md) At one million cells the plastic circuit learned every replacement but lost most untouched neighbors. Repeating the old answers caused almost the same loss. At 16.8 million cells it kept the neighbors and needed three corrections to learn every replacement. A direct table handled the exact requests in one. Try the small CPU comparison locally.
+
+```sh
+scripts/check-columns.sh
+cargo run --locked --release -p brain-lab --no-default-features --example columns -- --corrections --cells 1048576 --seed 118001
+```
+
 ### Try to fool it
 
 The [chat audit](docs/chat-audit.md) teaches two different worlds with the same vocabulary. Watch the answers change, then see what happens when the experiment removes just the weights. On Metal it also hides the middle-layer signal.
