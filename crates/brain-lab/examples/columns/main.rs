@@ -1,5 +1,6 @@
 //! Compare execution of one recurrent circuit. No language model or chat
 //! frontend. Verification is separate from the warm timing harness.
+mod corrections;
 #[cfg(all(target_os = "macos", feature = "metal"))]
 mod device;
 mod inputs;
@@ -27,9 +28,12 @@ struct Args {
     /// Print one machine-readable record per configuration.
     #[arg(long)]
     json: bool,
+    /// Follow one changed member per pair for four corrections.
+    #[arg(long)]
+    corrections: bool,
     /// Time checked release-build requests instead of auditing every spike.
     #[cfg(all(target_os = "macos", feature = "metal"))]
-    #[arg(long)]
+    #[arg(long, conflicts_with = "corrections")]
     bench: bool,
 }
 
@@ -121,6 +125,28 @@ fn main() -> Result<()> {
             #[cfg(all(target_os = "macos", feature = "metal"))]
             if args.bench {
                 timing::run(spec, &kernels, args.json)?;
+                continue;
+            }
+            if args.corrections {
+                let report = corrections::verify(
+                    spec,
+                    #[cfg(all(target_os = "macos", feature = "metal"))]
+                    &kernels,
+                )?;
+                if args.json {
+                    println!("{report}");
+                } else {
+                    println!(
+                        "{} cells · {} · paired corrections passed checks",
+                        n,
+                        wiring_name(spec)
+                    );
+                    for probe in report["frozen"].as_array().unwrap() {
+                        println!("  after {} corrections · old {} · new {} · silent {} · untouched {} / {}",
+                            probe["round"], probe["old"], probe["new"], probe["silent"],
+                            probe["untouched"], report["pairs"]);
+                    }
+                }
                 continue;
             }
             let report = verify(

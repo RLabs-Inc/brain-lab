@@ -5,11 +5,12 @@ use rand::{rngs::StdRng, seq::SliceRandom, Rng, SeedableRng};
 use std::collections::BTreeSet;
 
 pub const LEN: usize = 12;
+#[derive(Clone)]
 pub struct Lesson {
     pub x: [u8; LEN],
     novel: u8,
     noise: u8,
-    y: [u8; 2],
+    pub y: [u8; 2],
 }
 
 pub fn lessons(seed: u32, pairs: usize) -> Vec<Lesson> {
