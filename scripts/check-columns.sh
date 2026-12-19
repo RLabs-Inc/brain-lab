@@ -41,7 +41,7 @@ replay() {
 }
 
 cargo test --locked -p brain-core columns::
-cargo test --locked -p brain-lab --no-default-features --example columns
+cargo test --locked -p brain-lab --no-default-features --example columns --test column_retention
 replay --no-default-features
 if "$metal"; then
     MTL_DEBUG_LAYER=1 MTL_SHADER_VALIDATION=1 cargo test --locked -p brain-gpu --lib columns::

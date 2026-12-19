@@ -10,6 +10,7 @@ on:
       - crates/brain-gpu/src/columns.rs
       - crates/brain-gpu/shaders/columns.metal
       - crates/brain-lab/examples/columns/**
+      - crates/brain-lab/tests/column_retention.rs
       - docs/results/metal-columns.jsonl
       - docs/results/column-corrections.jsonl
       - crates/brain-core/src/circuit.rs
@@ -43,6 +44,7 @@ on:
       - crates/brain-gpu/src/columns.rs
       - crates/brain-gpu/shaders/columns.metal
       - crates/brain-lab/examples/columns/**
+      - crates/brain-lab/tests/column_retention.rs
       - docs/results/metal-columns.jsonl
       - docs/results/column-corrections.jsonl
       - crates/brain-core/src/circuit.rs
